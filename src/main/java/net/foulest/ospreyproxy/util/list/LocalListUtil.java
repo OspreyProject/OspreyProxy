@@ -201,7 +201,27 @@ public final class LocalListUtil {
         authority = authority.substring(authority.lastIndexOf('@') + 1);
         int colon = authority.lastIndexOf(':');
         String candidate = colon >= 0 ? authority.substring(0, colon) : authority;
+
+        // java.net.URI leaves a Unicode (IDN) host registry-based. Request hosts are always punycoded
+        // before a lookup, so a feed URL naming a Unicode host is converted the same way to match.
+        if (!isAscii(candidate)) {
+            try {
+                candidate = NetworkUtil.toAsciiHost(candidate.toLowerCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
         return !candidate.isEmpty() && candidate.matches("[A-Za-z0-9._-]+") ? candidate : null;
+    }
+
+    /**
+     * Checks whether a string contains only ASCII characters.
+     *
+     * @param value The string to check.
+     * @return Whether every character is below U+0080.
+     */
+    private static boolean isAscii(@NonNull CharSequence value) {
+        return value.chars().allMatch(c -> c < 0x80);
     }
 
     /**
@@ -1107,6 +1127,16 @@ public final class LocalListUtil {
 
         if (normalized.startsWith("www.")) {
             normalized = normalized.substring(4);
+        }
+
+        // Request hosts are always punycoded before a lookup, so a Unicode (IDN) entry is stored the same
+        // way or it could never match. ASCII entries are left as they are.
+        if (!isAscii(normalized)) {
+            try {
+                normalized = NetworkUtil.toAsciiHost(normalized);
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
         }
 
         if (!normalized.contains(".")

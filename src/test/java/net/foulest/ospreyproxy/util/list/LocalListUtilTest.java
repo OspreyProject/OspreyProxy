@@ -5,6 +5,7 @@
 package net.foulest.ospreyproxy.util.list;
 
 import net.foulest.ospreyproxy.result.LookupResult;
+import net.foulest.ospreyproxy.util.NetworkUtil;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.ClassicHttpResponse;
@@ -702,6 +703,29 @@ class LocalListUtilTest {
 
             assertThat(snapshot(Descriptor.OPEN_PHISH)).as(contentType).containsExactly("old.example");
         }
+    }
+
+    @Test
+    void unicodeFeedEntriesMatchTheirPunycodedLookups() {
+        String host = NetworkUtil.toAsciiHost("bücher.example");
+        String loginHost = NetworkUtil.toAsciiHost("bücher-login.example");
+        putSnapshot(Descriptor.OPEN_PHISH, Set.of("old.example"));
+        perUrlCache().put(Descriptor.OPEN_PHISH, new HashMap<>());
+        setStaticFinalField("FETCH_CLIENT", responseClient(new ArrayList<>(), List.of(response(200, "text/plain",
+                "bücher.example\nhttps://bücher-login.example/phish\nbü..example\nhttps://bü..example/x\n",
+                null, null))));
+        nextFetchSlot().set(0L);
+
+        invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.OPEN_PHISH);
+
+        // Unicode entries IDN processing rejects (here an empty label) are dropped like any invalid entry
+        assertThat(snapshot(Descriptor.OPEN_PHISH)).containsExactlyInAnyOrder(host, loginHost + "/phish");
+
+        // Request hosts are always punycoded before a list lookup (RequestUtil.validateHost, CheckHandler.prepare)
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://" + host + "/"))
+                .isEqualTo(Descriptor.OPEN_PHISH.getResultType());
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://" + loginHost + "/phish"))
+                .isEqualTo(Descriptor.OPEN_PHISH.getResultType());
     }
 
     @Test
