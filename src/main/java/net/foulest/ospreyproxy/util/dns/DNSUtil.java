@@ -38,6 +38,9 @@ public final class DNSUtil {
     // Pattern for validating domain names
     private static final Pattern VALID_DOMAIN = Pattern.compile("^[a-zA-Z0-9._-]+$");
 
+    // Maximum length of a domain name in wire format, including the terminating zero byte (RFC 1035 3.1)
+    private static final int MAX_WIRE_NAME_LENGTH = 255;
+
     /**
      * Builds a Base64url-encoded wire-format DNS query for the given hostname, defaulting to an
      * {@link DNSRecord#A} record query.
@@ -216,8 +219,16 @@ public final class DNSUtil {
                 break;
             }
 
-            byte[] rdata = new byte[rdLength];
-            System.arraycopy(response, off, rdata, 0, rdLength);
+            // A CNAME target may end in a compression pointer into the rest of the message
+            // (RFC 1035 4.1.4), which the predicate could not follow from the RDATA alone, so
+            // it receives the expanded, uncompressed name instead. Malformed names keep their raw bytes.
+            byte[] rdata = rrType == DNSRecord.CNAME ? expandName(response, off, off + rdLength) : null;
+
+            if (rdata == null) {
+                rdata = new byte[rdLength];
+                System.arraycopy(response, off, rdata, 0, rdLength);
+            }
+
             off += rdLength;
 
             if (predicate.matches(rrType, rrClass, ttl, rdata)) {
@@ -258,7 +269,59 @@ public final class DNSUtil {
     }
 
     /**
-     * Parses a domain name from the given RDATA bytes. Handles uncompressed names only, as expected in CNAME RDATA.
+     * Expands a possibly compressed domain name into uncompressed wire format by following its
+     * compression pointers through the whole message.
+     * <p>
+     * Each pointer must target an offset before the pointer itself (RFC 1035 only allows pointers to
+     * a prior occurrence), which also guarantees termination on looping or forward pointers.
+     *
+     * @param message The full DNS message.
+     * @param start The offset where the name begins.
+     * @param end The end of the field holding the name; labels read before the first pointer must stay within it.
+     * @return The uncompressed name, including its terminating zero byte, or {@code null} if the name is malformed.
+     */
+    private static byte @Nullable [] expandName(byte @NonNull [] message, int start, int end) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+        int off = start;
+        int limit = end;
+
+        while (off < limit) {
+            int len = message[off] & 0xFF;
+
+            if (len == 0) {
+                out.write(0);
+                return out.toByteArray();
+            }
+
+            if ((len & 0xC0) == 0xC0) {
+                if (off + 1 >= limit) {
+                    return null;
+                }
+
+                int target = ((len & 0x3F) << 8) | (message[off + 1] & 0xFF);
+
+                if (target >= off) {
+                    return null;
+                }
+
+                off = target;
+                limit = message.length;
+                continue;
+            }
+
+            if ((len & 0xC0) != 0 || off + 1 + len > limit || out.size() + 1 + len >= MAX_WIRE_NAME_LENGTH) {
+                return null;
+            }
+
+            out.write(message, off, 1 + len);
+            off += 1 + len;
+        }
+        return null;
+    }
+
+    /**
+     * Parses a domain name from the given RDATA bytes. Handles uncompressed names only; {@link #walkAnswers}
+     * expands compressed CNAME targets against the whole message before passing them to its predicate.
      *
      * @param rdata The raw RDATA bytes from a CNAME record, which should contain the domain name in DNS label format.
      *              Compression pointers are not supported; if encountered, name parsing stops and the partial result

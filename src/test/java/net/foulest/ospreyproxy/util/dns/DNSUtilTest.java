@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -62,6 +63,42 @@ public class DNSUtilTest {
         Assertions.assertThat(matched).isTrue();
         Assertions.assertThat(invocations).hasValue(2);
         Assertions.assertThat(DNSUtil.walkAnswers(response, (type, clazz, ttl, data) -> false)).isFalse();
+    }
+
+    @Test
+    void walkAnswersExpandsCompressedCnameTargetsAgainstTheWholeMessage() {
+        // Question "q.example" starts at offset 12; its "example" label sits at 14 (0x0E).
+        byte[] compressed = {6, 't', 'a', 'r', 'g', 'e', 't', (byte) 0xC0, 0x0E};
+        byte[] response = responseWithQuestionAndAnswers(answer(DNSRecord.CNAME, 1, 20, compressed));
+        List<String> seen = new ArrayList<>();
+
+        DNSUtil.walkAnswers(response, (type, clazz, ttl, data) -> seen.add(DNSUtil.parseName(data)));
+
+        Assertions.assertThat(seen).containsExactly("target.example");
+    }
+
+    @Test
+    void walkAnswersStopsOnCompressionLoopsAndOutOfRangePointers() {
+        // A CNAME whose pointer targets itself (offset of its own RDATA) must not loop forever,
+        // and a pointer past the end of the message must not throw.
+        int rdataOffset = 12 + name("q.example").length + 4 + 12;
+        byte[] selfLoop = {(byte) (0xC0 | (rdataOffset >>> 8)), (byte) rdataOffset};
+        byte[] outOfRange = {(byte) 0xFF, (byte) 0xFF};
+        AtomicInteger invocations = new AtomicInteger();
+
+        boolean matched = DNSUtil.walkAnswers(
+                responseWithQuestionAndAnswers(answer(DNSRecord.CNAME, 1, 20, selfLoop)),
+                (type, clazz, ttl, data) -> {
+                    invocations.incrementAndGet();
+                    return !DNSUtil.parseName(data).isEmpty();
+                });
+        boolean matchedOutOfRange = DNSUtil.walkAnswers(
+                responseWithQuestionAndAnswers(answer(DNSRecord.CNAME, 1, 20, outOfRange)),
+                (type, clazz, ttl, data) -> !DNSUtil.parseName(data).isEmpty());
+
+        Assertions.assertThat(matched).isFalse();
+        Assertions.assertThat(invocations).hasValue(1);
+        Assertions.assertThat(matchedOutOfRange).isFalse();
     }
 
     @Test

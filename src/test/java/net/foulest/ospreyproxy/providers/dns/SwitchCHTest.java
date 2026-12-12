@@ -75,6 +75,24 @@ class SwitchCHTest {
     }
 
     @Test
+    void interpretReturnsMaliciousWhenBlockedCnameIsCompressedAgainstTheQuestion() {
+        // Question "evil.ch" starts at offset 12; its "ch" label sits at 12 + 1 + 4 = 17 (0x11).
+        // A resolver compressing the CNAME target points the trailing "ch" there (RFC 1035 4.1.4).
+        byte[] compressedTarget = {
+                11, 'l', 'a', 'n', 'd', 'i', 'n', 'g', 'p', 'a', 'g', 'e',
+                2, 'p', 'h',
+                3, 'r', 'p', 'z',
+                6, 's', 'w', 'i', 't', 'c', 'h',
+                (byte) 0xC0, 0x11};
+        byte[] message = DNSUtilTest.messageWithAnswers("evil.ch", List.of(
+                new DNSUtilTest.Answer(DNSRecord.CNAME, 60, compressedTarget)
+        ));
+
+        LookupResult result = provider.interpret(message, (Map<String, Object>) null);
+        Assertions.assertThat(result).isEqualTo(LookupResult.MALICIOUS);
+    }
+
+    @Test
     void interpretReturnsAllowedWhenCnameIsUnrelated() {
         byte[] message = DNSUtilTest.messageWithAnswers("example.com", List.of(
                 new DNSUtilTest.Answer(DNSRecord.CNAME, 60, DNSUtilTest.encodeName("other.example.com"))
