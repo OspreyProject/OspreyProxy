@@ -417,9 +417,10 @@ public class CheckHandler {
      * page renders a cached verdict with no code path of its own.
      *
      * @param out The response output stream.
-     * @param scanRecord The stored record to replay.
+     * @param storedRecord The stored record to replay.
      */
-    private static void streamStored(@NonNull OutputStream out, @NonNull ScanRecord scanRecord) {
+    private static void streamStored(@NonNull OutputStream out, @NonNull ScanRecord storedRecord) {
+        ScanRecord scanRecord = forCheck(storedRecord);
         Map<String, List<String>> results = scanRecord.results();
 
         Map<String, Object> meta = LinkedHashMap.newLinkedHashMap(4);
@@ -430,7 +431,7 @@ public class CheckHandler {
         writeLine(out, meta);
 
         for (Map.Entry<String, List<String>> entry : results.entrySet()) {
-            List<String> values = filterForCheck(entry.getValue());
+            List<String> values = entry.getValue();
             String primary = values.isEmpty() ? LookupVerdict.FAILED.primary().getValue() : values.getFirst();
 
             Map<String, Object> line = LinkedHashMap.newLinkedHashMap(4);
@@ -478,6 +479,55 @@ public class CheckHandler {
                 .filter(CHECK_RESULTS::contains)
                 .toList();
         return filtered.isEmpty() ? LookupVerdict.ALLOWED : LookupVerdict.of(filtered);
+    }
+
+    /**
+     * Returns a copy of a stored record limited to the public checker's supported results, with its
+     * flagged count recomputed from the filtered values. Records written before legacy content
+     * categories were removed can otherwise expose those values and count content-only providers as
+     * flagged.
+     *
+     * @param scanRecord The stored record.
+     * @return The record as the public checker presents it.
+     */
+    static @NonNull ScanRecord forCheck(@NonNull ScanRecord scanRecord) {
+        Map<String, List<String>> results = LinkedHashMap.newLinkedHashMap(scanRecord.results().size());
+        int flagged = 0;
+
+        for (Map.Entry<String, List<String>> entry : scanRecord.results().entrySet()) {
+            List<String> values = filterForCheck(entry.getValue());
+            results.put(entry.getKey(), values);
+
+            if (isFlagged(values)) {
+                flagged++;
+            }
+        }
+
+        return new ScanRecord(scanRecord.canonicalUrl(), scanRecord.host(), scanRecord.bareHost(),
+                scanRecord.primaryResult(), results, flagged, scanRecord.totalCount(),
+                scanRecord.firstScannedAt(), scanRecord.lastScannedAt(), scanRecord.scanCount(),
+                scanRecord.indexable(), scanRecord.publishedAt());
+    }
+
+    /**
+     * Mirrors {@link #isFlagged(LookupVerdict)} for stored wire values.
+     *
+     * @param values The filtered stored values.
+     * @return {@code true} if the values are a real detection rather than allowed, failed, or rate limited.
+     */
+    private static boolean isFlagged(@NonNull List<String> values) {
+        if (values.isEmpty()) {
+            return false;
+        }
+
+        if (values.size() > 1) {
+            return true;
+        }
+
+        String value = values.getFirst();
+        return !LookupResult.ALLOWED.getValue().equals(value)
+                && !LookupResult.FAILED.getValue().equals(value)
+                && !LookupResult.RATE_LIMITED.getValue().equals(value);
     }
 
     /**

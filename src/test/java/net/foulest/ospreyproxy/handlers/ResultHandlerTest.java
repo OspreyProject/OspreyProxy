@@ -11,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -97,6 +98,30 @@ class ResultHandlerTest {
         when(store.findIndexableSince(0L, 5)).thenReturn(List.of());
         Assertions.assertThat(configured.indexFeed("Bearer " + "token", null).getBody()).contains("\"count\":0");
         verify(store).findIndexableSince(0L, 5);
+    }
+
+    @Test
+    void resultAndIndexFeedDropLegacyCategoriesFromStoredRecords() {
+        ScanStore store = mock(ScanStore.class);
+        ResultHandler handler = new ResultHandler(store, 60, "token", 5, 10, 60);
+        when(store.get("https://legacy.example")).thenReturn(legacyRecord());
+        when(store.findIndexableSince(0L, 5)).thenReturn(List.of(legacyRecord()));
+
+        for (String body : List.of(handler.result("legacy.example", request()).getBody(),
+                handler.indexFeed("Bearer token", null).getBody())) {
+            Assertions.assertThat(body)
+                    .doesNotContain("shopping_auctions", "parked")
+                    .contains("\"alphaMountain\":[\"malicious\"]", "\"other\":[\"allowed\"]", "\"flagged\":1");
+        }
+    }
+
+    // Stored before /check filtered results: a content-only provider was counted as flagged
+    private static ScanRecord legacyRecord() {
+        Map<String, List<String>> results = new LinkedHashMap<>();
+        results.put("alphaMountain", List.of("malicious", "shopping_auctions"));
+        results.put("other", List.of("parked"));
+        return new ScanRecord("https://legacy.example", "legacy.example", "legacy.example", "malicious",
+                results, 2, 2, 1, 1, 1, true, null);
     }
 
     @Test

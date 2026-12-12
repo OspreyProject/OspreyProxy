@@ -28,6 +28,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -199,6 +200,47 @@ class CheckHandlerTest {
                 .contains("\"provider\":\"content-only\",\"result\":\"allowed\",\"results\":[\"allowed\"]")
                 .contains("\"provider\":\"mixed\",\"result\":\"phishing\",\"results\":[\"phishing\"]")
                 .doesNotContain("shopping_auctions", "parked");
+    }
+
+    @Test
+    void storedReplayDoesNotCountLegacyContentOnlyProvidersAsFlagged() throws Exception {
+        // Stored before /check filtered results, when a content-only provider counted as flagged
+        Map<String, List<String>> results = new LinkedHashMap<>();
+        results.put("content-only", List.of("shopping_auctions"));
+        results.put("mixed", List.of("phishing", "parked"));
+        ScanStore store = mock(ScanStore.class);
+        when(store.get("https://example.com")).thenReturn(new ScanRecord("https://example.com", "example.com",
+                "example.com", "phishing", results, 2, 2, System.currentTimeMillis(),
+                System.currentTimeMillis(), 1, true, null));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+        handler(store, List.of(), 10).check(new CheckRequest("example.com", null, false), request())
+                .getBody().writeTo(output);
+
+        Assertions.assertThat(output.toString(StandardCharsets.UTF_8)).contains("\"flagged\":1");
+    }
+
+    @Test
+    void storedRecordsCountOnlyRealDetectionsAfterFiltering() {
+        Map<String, List<String>> results = new LinkedHashMap<>();
+        results.put("empty", List.of());
+        results.put("allowed", List.of("allowed"));
+        results.put("failed", List.of("failed"));
+        results.put("rateLimited", List.of("rate_limited"));
+        results.put("legacy", List.of("parked"));
+        results.put("suspicious", List.of("suspicious"));
+        results.put("multiple", List.of("phishing", "malicious"));
+        ScanRecord stored = new ScanRecord("https://example.com", "example.com", "example.com", "phishing",
+                results, 7, 7, 1, 2, 3, true, 4L);
+
+        ScanRecord filtered = CheckHandler.forCheck(stored);
+
+        Assertions.assertThat(filtered.flaggedCount()).isEqualTo(2);
+        Assertions.assertThat(filtered.results().get("legacy")).containsExactly("allowed");
+        Assertions.assertThat(filtered.results().get("empty")).isEmpty();
+        Assertions.assertThat(filtered.results().keySet()).containsExactlyElementsOf(results.keySet());
+        Assertions.assertThat(filtered).usingRecursiveComparison().ignoringFields("results", "flaggedCount")
+                .isEqualTo(stored);
     }
 
     @Test

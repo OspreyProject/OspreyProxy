@@ -224,11 +224,12 @@ public class ResultHandler {
     /**
      * Serializes a record for the JSON responses.
      *
-     * @param scanRecord The record to serialize.
+     * @param storedRecord The record to serialize.
      * @param fresh Whether the record is within the freshness window.
      * @return An ordered JSON-ready map.
      */
-    private static @NonNull Map<String, Object> toJson(@NonNull ScanRecord scanRecord, boolean fresh) {
+    private static @NonNull Map<String, Object> toJson(@NonNull ScanRecord storedRecord, boolean fresh) {
+        ScanRecord scanRecord = CheckHandler.forCheck(storedRecord);
         Map<String, Object> body = LinkedHashMap.newLinkedHashMap(10);
         body.put("found", true);
         body.put("url", scanRecord.canonicalUrl());
