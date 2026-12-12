@@ -28,6 +28,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -71,6 +72,7 @@ public class UpdateService {
     private static final String RELEASES_FILE = "releases.json";
     private static final String CHANNELS_FILE = "channels.json";
     private static final String SHA_256 = "SHA-256";
+    private static final int HASH_BUFFER_BYTES = 64 * 1024;
     private static final String COMMENT_KEY_PREFIX = "//";
 
     // The only CRX filenames the download endpoint serves: one path segment, so it maps to a file directly
@@ -103,8 +105,9 @@ public class UpdateService {
     // The current parsed catalog, replaced atomically on reload.
     private volatile UpdateCatalog catalog = UpdateCatalog.empty();
 
-    // Computed CRX metadata (sha256 + size), cached by file identity so a repeat serve does not re-hash.
-    private final Map<String, CRXMeta> crxMetaCache = new ConcurrentHashMap<>();
+    // Computed CRX metadata (sha256 + size), cached by file identity so a repeat serve does not re-hash,
+    // with the time it was last checked against the file so the stat is throttled like the catalog's.
+    private final Map<String, CachedCRX> crxMetaCache = new ConcurrentHashMap<>();
 
     // Catalog file freshness tracking, guarded by reloadLock for the actual reload.
     private final Object reloadLock = new Object();
@@ -224,11 +227,20 @@ public class UpdateService {
     /**
      * Returns the SHA-256 and byte size of a catalogued CRX, computing them once and caching by file
      * identity (path, size, and modification time) so a repeat serve does not re-hash an unchanged file.
+     * A file checked within the last second is not stat'ed again, so a release-feed burst does not stat
+     * every CRX on every request, and concurrent first requests for one file hash it only once.
      *
      * @param crx The CRX filename.
      * @return The metadata, or {@code null} when the file is missing or unreadable.
      */
     public @Nullable CRXMeta crxMeta(@NonNull String crx) {
+        long now = System.nanoTime();
+        CachedCRX recent = crxMetaCache.get(crx);
+
+        if (recent != null && now - recent.checkedNanos() < STAT_THROTTLE_NANOS) {
+            return recent.meta();
+        }
+
         Path path = crxPath(crx);
 
         if (path == null) {
@@ -246,24 +258,30 @@ public class UpdateService {
             return null;
         }
 
-        CRXMeta cached = crxMetaCache.get(crx);
+        // compute runs one caller at a time per file, so concurrent misses share a single hash; a failed
+        // hash returns null, which also drops the stale entry
+        CachedCRX checked = crxMetaCache.compute(crx, (key, previous) -> {
+            if (previous != null && previous.meta().size() == size && previous.meta().modifiedMillis() == modified) {
+                return new CachedCRX(previous.meta(), now);
+            }
 
-        if (cached != null && cached.size() == size && cached.modifiedMillis() == modified) {
-            return cached;
-        }
+            try {
+                return new CachedCRX(new CRXMeta(sha256Hex(path), size, modified), now);
+            } catch (IOException e) {
+                log.warn("[updates] Could not hash CRX {}: {}", key, e.getClass().getName());
+                return null;
+            }
+        });
+        return checked == null ? null : checked.meta();
+    }
 
-        String digest;
-
-        try {
-            digest = sha256Hex(Files.readAllBytes(path));
-        } catch (IOException e) {
-            log.warn("[updates] Could not hash CRX {}: {}", crx, e.getClass().getName());
-            return null;
-        }
-
-        CRXMeta meta = new CRXMeta(digest, size, modified);
-        crxMetaCache.put(crx, meta);
-        return meta;
+    /**
+     * A CRX's computed metadata and when it was last checked against the file.
+     *
+     * @param meta The computed metadata.
+     * @param checkedNanos The {@link System#nanoTime()} of the last stat that confirmed it.
+     */
+    private record CachedCRX(@NonNull CRXMeta meta, long checkedNanos) {
     }
 
     /**
@@ -556,17 +574,29 @@ public class UpdateService {
     }
 
     /**
-     * Hashes bytes with SHA-256 and returns the lowercase hex digest.
+     * Hashes a file with SHA-256, streaming it so the whole CRX is never held in memory, and returns the
+     * lowercase hex digest.
      *
-     * @param bytes The bytes to hash.
+     * @param path The file to hash.
      * @return The hex-encoded SHA-256 digest.
+     * @throws IOException If the file cannot be read.
      */
-    private static @NonNull String sha256Hex(byte @NonNull [] bytes) {
+    private static @NonNull String sha256Hex(@NonNull Path path) throws IOException {
+        MessageDigest digest;
+
         try {
-            MessageDigest digest = MessageDigest.getInstance(SHA_256);
-            return HexFormat.of().formatHex(digest.digest(bytes)).toLowerCase(Locale.ROOT);
+            digest = MessageDigest.getInstance(SHA_256);
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             throw new IllegalStateException(SHA_256 + " not available", e);
         }
+
+        try (InputStream in = Files.newInputStream(path)) {
+            byte[] buffer = new byte[HASH_BUFFER_BYTES];
+
+            for (int read = in.read(buffer); read != -1; read = in.read(buffer)) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest()).toLowerCase(Locale.ROOT);
     }
 }

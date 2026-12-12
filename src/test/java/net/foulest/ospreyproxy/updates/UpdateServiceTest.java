@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -164,6 +165,37 @@ class UpdateServiceTest {
     }
 
     @Test
+    void crxMetadataIsStattedAtMostOncePerSecondPerFile() throws Exception {
+        Path crx = updatesDirectory.resolve("package.crx");
+        Files.write(crx, new byte[]{1, 2, 3});
+        UpdateService service = new UpdateService(updatesDirectory.toString(), "https://updates.example", "");
+        CRXMeta first;
+
+        // A release-feed burst right after the first serve answers from the cache without touching the disk.
+        // The mock is opened before the first serve, since setting it up can take longer than the window
+        try (MockedStatic<Files> files = Mockito.mockStatic(Files.class, Mockito.CALLS_REAL_METHODS)) {
+            first = service.crxMeta("package.crx");
+            files.clearInvocations();
+            Assertions.assertThat(service.crxMeta("package.crx")).isSameAs(first);
+            files.verify(() -> Files.isRegularFile(Mockito.any(Path.class)), Mockito.never());
+            files.verify(() -> Files.size(Mockito.any(Path.class)), Mockito.never());
+            files.verify(() -> Files.getLastModifiedTime(Mockito.any(Path.class)), Mockito.never());
+        }
+
+        // Once the throttle window passes, an unchanged file is re-stat'ed but keeps its cached hash...
+        expireCrxStats(service);
+        Assertions.assertThat(service.crxMeta("package.crx")).isSameAs(first);
+
+        // ...and a changed file is noticed and re-hashed
+        Files.write(crx, new byte[]{1, 2, 3, 4});
+        expireCrxStats(service);
+        CRXMeta changed = service.crxMeta("package.crx");
+        Assertions.assertThat(changed).isNotNull();
+        Assertions.assertThat(changed.size()).isEqualTo(4);
+        Assertions.assertThat(changed.sha256()).isNotEqualTo(first.sha256());
+    }
+
+    @Test
     void reloadsChangedCatalogsAndRecomputesChangedCrxMetadata() throws Exception {
         Path releases = updatesDirectory.resolve("releases.json");
         Path crx = updatesDirectory.resolve("package.crx");
@@ -191,9 +223,11 @@ class UpdateServiceTest {
         setLastStatNanos(service, System.nanoTime() - 2_000_000_000L);
         service.catalog();
         Files.write(crx, new byte[]{1, 2});
+        expireCrxStats(service);
 
         CRXMeta resized = service.crxMeta("package.crx");
         Files.setLastModifiedTime(crx, FileTime.fromMillis(resized.modifiedMillis() + 1_000));
+        expireCrxStats(service);
 
         Assertions.assertThat(resized).isNotSameAs(original);
         Assertions.assertThat(service.crxMeta("package.crx")).isNotSameAs(resized);
@@ -419,22 +453,43 @@ class UpdateServiceTest {
             Assertions.assertThat(service.crxMeta("package.crx")).isNull();
         }
         try (MockedStatic<Files> files = Mockito.mockStatic(Files.class, Mockito.CALLS_REAL_METHODS)) {
-            files.when(() -> Files.readAllBytes(crx)).thenThrow(new IOException("unavailable"));
+            files.when(() -> Files.newInputStream(crx)).thenThrow(new IOException("unavailable"));
             Assertions.assertThat(service.crxMeta("package.crx")).isNull();
         }
     }
 
     @Test
     void reportsUnavailableDigestAlgorithm() throws Exception {
-        Method sha256 = UpdateService.class.getDeclaredMethod("sha256Hex", byte[].class);
+        Path crx = Files.write(updatesDirectory.resolve("package.crx"), new byte[0]);
+        Method sha256 = UpdateService.class.getDeclaredMethod("sha256Hex", Path.class);
         sha256.setAccessible(true);
         try (MockedStatic<MessageDigest> digests = Mockito.mockStatic(MessageDigest.class)) {
             digests.when(() -> MessageDigest.getInstance("SHA-256"))
                     .thenThrow(new NoSuchAlgorithmException("missing"));
-            Assertions.assertThatThrownBy(() -> sha256.invoke(null, new byte[0]))
+            Assertions.assertThatThrownBy(() -> sha256.invoke(null, crx))
                     .isInstanceOf(InvocationTargetException.class)
                     .hasCauseInstanceOf(IllegalStateException.class);
         }
+    }
+
+    @Test
+    void streamedCrxHashMatchesTheWholeFileDigest() throws Exception {
+        // Larger than the read buffer and not a multiple of it, so the hash spans several partial reads
+        byte[] content = new byte[200_003];
+
+        for (int i = 0; i < content.length; i++) {
+            content[i] = (byte) (i * 31);
+        }
+
+        Files.write(updatesDirectory.resolve("package.crx"), content);
+        UpdateService service = new UpdateService(updatesDirectory.toString(), "https://updates.example", "");
+        String expected = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+
+        CRXMeta meta = service.crxMeta("package.crx");
+
+        Assertions.assertThat(meta).isNotNull();
+        Assertions.assertThat(meta.sha256()).isEqualTo(expected);
+        Assertions.assertThat(meta.size()).isEqualTo(content.length);
     }
 
     @Test
@@ -459,6 +514,23 @@ class UpdateServiceTest {
         var field = UpdateService.class.getDeclaredField("lastStatNanos");
         field.setAccessible(true);
         field.setLong(service, value);
+    }
+
+    /**
+     * Backdates every cached CRX's last stat past the one-second throttle, so the next lookup re-stats it.
+     */
+    @SuppressWarnings("unchecked")
+    private static void expireCrxStats(UpdateService service) throws Exception {
+        Map<String, Object> cache = (Map<String, Object>) privateField(service, "crxMetaCache");
+
+        for (Map.Entry<String, Object> entry : cache.entrySet()) {
+            Object cached = entry.getValue();
+            var constructor = cached.getClass().getDeclaredConstructors()[0];
+            var meta = cached.getClass().getDeclaredMethod("meta");
+            constructor.setAccessible(true);
+            meta.setAccessible(true);
+            entry.setValue(constructor.newInstance(meta.invoke(cached), System.nanoTime() - 2_000_000_000L));
+        }
     }
 
     private static Object privateField(UpdateService service, String name) throws Exception {
