@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -381,8 +382,10 @@ class UpdateServiceTest {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread first = catalogThread(service, failure);
         Thread second = catalogThread(service, failure);
+        UpdateCatalog alreadyReloaded = new UpdateCatalog("", List.of(new Release("2.0.0", "two.crx",
+                null, null, null, null, null)), Map.of("stable", UpdateCatalog.LATEST));
 
-        // Both callers read stale metadata before the first one can enter the double-check lock.
+        // Both callers read stale metadata before either can enter the double-check lock.
         synchronized (reloadLock) {
             setLastStatNanos(service, System.nanoTime() - 2_000_000_000L);
             first.start();
@@ -390,13 +393,18 @@ class UpdateServiceTest {
             setLastStatNanos(service, System.nanoTime() - 2_000_000_000L);
             second.start();
             awaitBlocked(second);
+
+            // Stand in for a reload that finished while both waited: the catalog is current and its
+            // stamps match the files, so neither waiting caller may read the files again
+            setPrivateField(service, "catalog", alreadyReloaded);
+            setPrivateField(service, "releasesModifiedMillis", Files.getLastModifiedTime(releases).toMillis());
         }
 
         first.join();
         second.join();
 
         Assertions.assertThat(failure.get()).isNull();
-        Assertions.assertThat(service.catalog().releases()).extracting(Release::version).containsExactly("2.0.0");
+        Assertions.assertThat(service.catalog()).as("no redundant reload replaced the catalog").isSameAs(alreadyReloaded);
     }
 
     @Test
@@ -457,6 +465,12 @@ class UpdateServiceTest {
         var field = UpdateService.class.getDeclaredField(name);
         field.setAccessible(true);
         return field.get(service);
+    }
+
+    private static void setPrivateField(UpdateService service, String name, Object value) throws Exception {
+        var field = UpdateService.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(service, value);
     }
 
     private static Thread catalogThread(UpdateService service, AtomicReference<Throwable> failure) {
