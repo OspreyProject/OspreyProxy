@@ -309,6 +309,36 @@ class RequestUtilTest {
     }
 
     @Test
+    void reconstructUriKeepsAndValidatesThePortOfRegistryAuthorities() {
+        Provider provider = unlimitedProvider();
+
+        // Mirrors ProxyHandler.proxyRequest: validateURI, validateHost, then reconstructURI twice
+        // (once for the forwarded URL and once for the canonical https lookup key)
+        for (String[] testCase : new String[][]{
+                {"https://evil_x.example:8443/p", "evil_x.example", "https://evil_x.example:8443/p"},
+                {"https://b\u00fccher.example:8443/p", "xn--bcher-kva.example", "https://xn--bcher-kva.example:8443/p"},
+                {"https://evil_x.example:/p", "evil_x.example", "https://evil_x.example/p"}}) {
+            URI parsed = RequestUtil.validateURI(testCase[0], provider, PROVIDER_NAME, HASHED_IP);
+            String host = RequestUtil.validateHost(parsed, provider, PROVIDER_NAME, HASHED_IP);
+            Assertions.assertThat(host).as(testCase[0]).isEqualTo(testCase[1]);
+
+            URI forwarded = RequestUtil.reconstructURI(parsed, host, "https", provider, PROVIDER_NAME, HASHED_IP);
+            Assertions.assertThat(forwarded.toString()).as(testCase[0]).isEqualTo(testCase[2]);
+            Assertions.assertThat(RequestUtil.reconstructURI(forwarded, host, "https", provider, PROVIDER_NAME,
+                    HASHED_IP).toString()).as(testCase[0]).isEqualTo(testCase[2]);
+        }
+
+        // Out-of-range, overflowing, and non-numeric ports are rejected like server-based ports
+        for (String url : new String[]{"https://evil_x.example:0/p", "https://evil_x.example:65536/p",
+                "https://evil.example:99999999999/p", "https://evil_x.example:84a3/p"}) {
+            URI parsed = RequestUtil.validateURI(url, provider, PROVIDER_NAME, HASHED_IP);
+            String host = RequestUtil.validateHost(parsed, provider, PROVIDER_NAME, HASHED_IP);
+            assertStatus(400, () -> RequestUtil.reconstructURI(parsed, host, "https", provider,
+                    PROVIDER_NAME, HASHED_IP));
+        }
+    }
+
+    @Test
     void validateUriRejectsSchemelessInputThatCannotBeRepairedWithHttps() {
         Provider provider = unlimitedProvider();
 

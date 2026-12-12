@@ -742,6 +742,52 @@ public final class RequestUtil {
     }
 
     /**
+     * Returns the port of a URI's authority, including registry-based authorities.
+     * <p>
+     * {@link URI} falls back to a registry-based authority (with {@link URI#getHost()} null and
+     * {@link URI#getPort()} -1) for hosts with underscores or non-ASCII characters and for ports
+     * that overflow an int. {@link #validateHost} takes the host from the raw authority in that
+     * case, so the port is taken from the same place: the text after the last {@code ':'}.
+     *
+     * @param parsedUri The parsed URI.
+     * @return The port, {@code -1} if none is given (or the port is empty), or {@code 0} if the
+     * port is not a decimal number that fits in an int, so the caller's range check rejects it.
+     */
+    private static int authorityPort(@NonNull URI parsedUri) {
+        if (parsedUri.getHost() != null) {
+            return parsedUri.getPort();
+        }
+
+        String authority = parsedUri.getRawAuthority();
+
+        if (authority == null) {
+            return -1;
+        }
+
+        int lastColon = authority.lastIndexOf(':');
+
+        if (lastColon < 0 || lastColon == authority.length() - 1) {
+            return -1;
+        }
+
+        String digits = authority.substring(lastColon + 1);
+
+        for (int i = 0; i < digits.length(); i++) {
+            char c = digits.charAt(i);
+
+            if (c < '0' || c > '9') {
+                return 0;
+            }
+        }
+
+        try {
+            return Integer.parseInt(digits);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /**
      * Reconstructs a URI with the normalized host and scheme.
      *
      * @param parsedUri    The parsed URI to reconstruct from.
@@ -758,7 +804,7 @@ public final class RequestUtil {
     public static @NonNull URI reconstructURI(@NonNull URI parsedUri, @NonNull String host, @NonNull String scheme,
                                               Provider provider, String providerName, String hashedIp) {
         try {
-            int port = parsedUri.getPort();
+            int port = authorityPort(parsedUri);
 
             // Rejects ports outside the valid range (1-65535); -1 means no port specified
             if (port != -1 && (port < 1 || port > 65535)) {
