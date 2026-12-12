@@ -114,8 +114,18 @@ class BforeAITest {
 
     @Test
     void rejectsMissingApiProviderConfiguration() {
-        Assertions.assertThatThrownBy(() -> new BforeAI().validateConfig())
-                .isInstanceOf(IllegalStateException.class);
+        // API_KEY is read from the environment once, so the missing-key rejection is stubbed to keep
+        // this test independent of whether the host has the key set
+        try (MockedStatic<APIKeyUtil> keys = Mockito.mockStatic(APIKeyUtil.class)) {
+            keys.when(() -> APIKeyUtil.requireNonBlank(ArgumentMatchers.any(), ArgumentMatchers.anyString()))
+                    .thenAnswer(invocation -> {
+                        throw new IllegalStateException(invocation.getArgument(1, String.class));
+                    });
+
+            Assertions.assertThatThrownBy(() -> new BforeAI().validateConfig())
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("BFORE_AI_API_KEY");
+        }
     }
 
     @Test
