@@ -76,7 +76,10 @@ nothing, so a bad edit never removes updates from a fleet in a surprising way.
 
 See `docs/updates.example.releases.json` and `docs/updates.example.channels.json` for the exact formats. In short, a
 release is one object with a `version` and a `crx` filename plus optional `date`, `notes`, `min_browser_version`, and
-`rollback_of` fields, and a channel maps a name to either an exact version or the literal `latest`.
+`rollback_of` fields, and a channel maps a name to either an exact version or the literal `latest`. The `version` must be
+one Chrome accepts (one to four dot-separated integers, each 0 to 65535 without leading zeros, not all zero), and `crx`
+must be a plain file name ending in lowercase `.crx` (letters, digits, `.`, `_`, and `-` only) directly inside the
+updates directory. The server skips any other entry and logs a warning.
 
 ## Packaging a CRX
 

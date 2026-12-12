@@ -69,10 +69,6 @@ public class UpdateHandler {
 
     private static final String CONTEXT = "updates";
 
-    // CRX filenames are operator-authored and version-stamped; constrain them to a safe shape and require
-    // the .crx suffix. A download is additionally accepted only when the name belongs to a catalogued release.
-    private static final Pattern CRX_NAME = Pattern.compile("^[A-Za-z0-9._-]+\\.crx$");
-
     private static final MediaType CRX_TYPE = MediaType.parseMediaType("application/x-chrome-extension");
     private static final MediaType RSS_TYPE = MediaType.parseMediaType("application/rss+xml");
     private static final MediaType XML_UTF8 = new MediaType(MediaType.APPLICATION_XML, StandardCharsets.UTF_8);
@@ -136,7 +132,9 @@ public class UpdateHandler {
      */
     @GetMapping("/updates/download/{file}")
     public @NonNull ResponseEntity<Resource> download(@PathVariable @NonNull String file) {
-        if (!CRX_NAME.matcher(file).matches() || updateService.catalog().byCrx(file) == null) {
+        // CRX filenames are operator-authored; the catalog keeps only names of this safe shape, and a
+        // download is additionally accepted only when the name belongs to a catalogued release
+        if (!UpdateService.CRX_NAME.matcher(file).matches() || updateService.catalog().byCrx(file) == null) {
             throw new StatusCodeException(ErrorUtil.RESP_404);
         }
 

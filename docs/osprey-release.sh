@@ -55,9 +55,29 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-# The version becomes part of a file name, so allow only characters that cannot escape the updates directory
-if ! [[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]] || [[ "$VERSION" == *..* ]]; then
-    echo "error: invalid version: $VERSION" >&2
+# The version must be one Chrome accepts (1-4 dot-separated integers, each 0-65535 without leading zeros,
+# not all zero); the update server skips any other entry. It also becomes part of the CRX file name, which
+# this shape keeps inside the updates directory.
+version_ok=1
+if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$ ]]; then
+    version_ok=0
+else
+    all_zero=1
+    IFS=. read -r -a version_parts <<< "$VERSION"
+    for part in "${version_parts[@]}"; do
+        if [ "$part" -gt 65535 ]; then
+            version_ok=0
+        fi
+        if [ "$part" -ne 0 ]; then
+            all_zero=0
+        fi
+    done
+    if [ "$all_zero" -eq 1 ]; then
+        version_ok=0
+    fi
+fi
+if [ "$version_ok" -ne 1 ]; then
+    echo "error: invalid version: $VERSION (use 1-4 dot-separated integers, e.g. 2.0.7)" >&2
     exit 2
 fi
 

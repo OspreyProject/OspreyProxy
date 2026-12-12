@@ -73,6 +73,51 @@ class UpdateServiceTest {
     }
 
     @Test
+    void releasesWhoseCrxTheDownloadEndpointRejectsAreNeverOffered() throws Exception {
+        Files.createDirectories(updatesDirectory.resolve("builds"));
+        Files.write(updatesDirectory.resolve("builds").resolve("osprey-2.0.6.crx"), new byte[]{1});
+        Files.write(updatesDirectory.resolve("osprey-2.0.7.CRX"), new byte[]{1});
+        Files.write(updatesDirectory.resolve("osprey-2.0.5.crx"), new byte[]{1});
+        Files.writeString(updatesDirectory.resolve("releases.json"), """
+                {"releases":[
+                  {"version":"2.0.5","crx":"osprey-2.0.5.crx"},
+                  {"version":"2.0.6","crx":"builds/osprey-2.0.6.crx"},
+                  {"version":"2.0.7","crx":"osprey-2.0.7.CRX"}
+                ]}
+                """);
+        UpdateService service = new UpdateService(updatesDirectory.toString(), "https://updates.example", "");
+
+        service.init();
+
+        // The manifest's codebase comes from the resolved release's crx; download() serves only CRX_NAME names
+        Assertions.assertThat(service.resolve("stable").crx()).isEqualTo("osprey-2.0.5.crx");
+        Assertions.assertThat(service.catalog().releases()).extracting(Release::crx)
+                .containsExactly("osprey-2.0.5.crx");
+    }
+
+    @Test
+    void nonNumericVersionsNeverBecomeLatest() throws Exception {
+        Files.writeString(updatesDirectory.resolve("releases.json"), """
+                {"releases":[
+                  {"version":"2.0.9","crx":"osprey-2.0.9.crx"},
+                  {"version":"v2.0.6","crx":"osprey-v2.0.6.crx"},
+                  {"version":"2.0.7-hotfix","crx":"osprey-2.0.7-hotfix.crx"},
+                  {"version":"1.2.3.4.5","crx":"osprey-five.crx"},
+                  {"version":"2.01","crx":"osprey-leading-zero.crx"},
+                  {"version":"65536","crx":"osprey-too-big.crx"},
+                  {"version":"0.0","crx":"osprey-zero.crx"}
+                ]}
+                """);
+        UpdateService service = new UpdateService(updatesDirectory.toString(), "https://updates.example", "");
+
+        service.init();
+
+        Assertions.assertThat(service.resolve("stable").version()).isEqualTo("2.0.9");
+        Assertions.assertThat(service.catalog().releases()).extracting(Release::version)
+                .containsExactly("2.0.9");
+    }
+
+    @Test
     void validatesCrxPathsAndCachesMetadataByFileIdentity() throws Exception {
         Path crx = updatesDirectory.resolve("package.crx");
         Files.write(crx, new byte[]{1, 2, 3});

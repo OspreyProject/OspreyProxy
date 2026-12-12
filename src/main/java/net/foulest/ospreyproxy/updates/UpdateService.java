@@ -17,6 +17,7 @@
  */
 package net.foulest.ospreyproxy.updates;
 
+import com.google.common.base.Splitter;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import net.foulest.ospreyproxy.util.JacksonUtil;
@@ -33,6 +34,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * The self-hosted CRX update server's catalog: which builds exist and which build each channel offers.
@@ -69,6 +71,16 @@ public class UpdateService {
     private static final String RELEASES_FILE = "releases.json";
     private static final String CHANNELS_FILE = "channels.json";
     private static final String SHA_256 = "SHA-256";
+
+    // The only CRX filenames the download endpoint serves: one path segment, so it maps to a file directly
+    // inside the updates directory, and no character that would need encoding in the codebase URL
+    static final Pattern CRX_NAME = Pattern.compile("^[A-Za-z0-9._-]+\\.crx$");
+
+    // Chrome's manifest version shape (https://developer.chrome.com/docs/extensions/reference/manifest/version);
+    // isChromeVersion also enforces the 65535 segment limit and the not-all-zero rule
+    private static final Pattern CHROME_VERSION = Pattern.compile("^(0|[1-9]\\d{0,4})(\\.(0|[1-9]\\d{0,4})){0,3}$");
+    private static final int MAX_VERSION_SEGMENT = 65535;
+    private static final Splitter VERSION_SPLITTER = Splitter.on('.');
 
     // Do not stat the catalog files more than once per second, so a burst of update checks does not turn
     // into a syscall storm. Staging and rollback are human-timescale actions, so a one-second lag is fine.
@@ -359,7 +371,24 @@ public class UpdateService {
                 continue;
             }
 
-            releases.add(new Release(version.strip(), crx.strip(),
+            version = version.strip();
+            crx = crx.strip();
+
+            // A version Chrome would refuse sorts above every valid build and would stay "latest" forever
+            if (!isChromeVersion(version)) {
+                log.warn("[updates] Skipping release entry whose version is not 1-4 dot-separated integers"
+                        + " (0-65535, no leading zeros, not all zero)");
+                continue;
+            }
+
+            // The download endpoint serves only plain CRX filenames, so any other name would be offered
+            // in manifests and feeds and then 404 on every download
+            if (!CRX_NAME.matcher(crx).matches()) {
+                log.warn("[updates] Skipping release entry whose crx is not a plain *.crx filename in the updates directory");
+                continue;
+            }
+
+            releases.add(new Release(version, crx,
                     asString(map.get("date")),
                     asString(map.get("notes")),
                     asString(map.get("sha256")),
@@ -372,6 +401,32 @@ public class UpdateService {
             return null;
         }
         return releases;
+    }
+
+    /**
+     * Checks a version against Chrome's extension manifest rules: one to four dot-separated integers,
+     * each 0 to 65535 without leading zeros, and not all zero.
+     *
+     * @param version The stripped version string.
+     * @return Whether Chrome would accept the version.
+     */
+    static boolean isChromeVersion(@NonNull String version) {
+        if (!CHROME_VERSION.matcher(version).matches()) {
+            return false;
+        }
+
+        boolean allZero = true;
+
+        for (String segment : VERSION_SPLITTER.split(version)) {
+            int value = Integer.parseInt(segment);
+
+            if (value > MAX_VERSION_SEGMENT) {
+                return false;
+            }
+
+            allZero &= value == 0;
+        }
+        return !allZero;
     }
 
     /**
