@@ -97,6 +97,9 @@ public final class LocalListUtil {
     private static final int MAX_LINE_CHARS = 10_248;
     private static final int MAX_DOMAIN_CHARS = 253;
 
+    // Leading bytes inspected for a markup ('<') start before a body is parsed as a list
+    private static final int MARKUP_SNIFF_BYTES = 1024;
+
     // Runtime state per descriptor, keyed by descriptor identity
     // Holds the live, merged domain set served to lookups (published for request threads to read)
     private static final Map<Descriptor, AtomicReference<ListSnapshot>> stateMap = new EnumMap<>(Descriptor.class);
@@ -1030,7 +1033,13 @@ public final class LocalListUtil {
             Set<String> domains;
 
             // Parses directly from the response stream with caps to prevent OOM or DoS from large lists
-            try (InputStream body = entity.getContent()) {
+            try (InputStream body = new BufferedInputStream(entity.getContent())) {
+                // An error, challenge, or captive-portal page can arrive as a 200 with a text/ type. Its
+                // script lines would otherwise parse as entries and replace the source's previous list.
+                if (startsWithMarkup(body)) {
+                    throw new IllegalStateException("Response body is markup, not a list");
+                }
+
                 Format format = descriptor.getFormat();
 
                 if (format == Format.TEXT) {
@@ -1059,6 +1068,34 @@ public final class LocalListUtil {
                     .orElse(null);
             return new FetchResult(domains, etag, lastModified);
         });
+    }
+
+    /**
+     * Reports whether a response body begins with {@code '<'} after an optional UTF-8 byte order mark
+     * and leading whitespace, which no supported list format (plain text, CSV, or JSON) does. The stream
+     * is reset afterward, so parsing starts from the first byte.
+     *
+     * @param body The response body; must support {@link InputStream#mark(int)}.
+     * @return {@code true} if the first significant byte is {@code '<'}.
+     * @throws IOException If the stream cannot be read or reset.
+     */
+    private static boolean startsWithMarkup(@NonNull InputStream body) throws IOException {
+        body.mark(MARKUP_SNIFF_BYTES);
+
+        try {
+            for (int i = 0; i < MARKUP_SNIFF_BYTES; i++) {
+                int b = body.read();
+
+                // Skips the UTF-8 byte order mark (EF BB BF) and ASCII whitespace
+                if (b == 0xEF || b == 0xBB || b == 0xBF || b == ' ' || b == '\t' || b == '\r' || b == '\n') {
+                    continue;
+                }
+                return b == '<';
+            }
+            return false;
+        } finally {
+            body.reset();
+        }
     }
 
     /**

@@ -952,6 +952,31 @@ class LocalListUtilTest {
     }
 
     @Test
+    void fetchAndUpdateKeepsThePreviousSnapshotWhenATextFeedAnswersWithAnHtmlPage() {
+        String challengePage = """
+                <!DOCTYPE html>
+                <html lang="en-US"><head><title>Just a moment...</title>
+                <script>
+                window._cf_chl_opt.cType
+                document.location.hash
+                </script>
+                </head></html>
+                """;
+
+        for (String contentType : new String[]{"text/html; charset=UTF-8", "text/plain"}) {
+            putSnapshot(Descriptor.OPEN_PHISH, Set.of("old.example"));
+            perUrlCache().put(Descriptor.OPEN_PHISH, new HashMap<>());
+            setStaticFinalField("FETCH_CLIENT", responseClient(new ArrayList<>(),
+                    List.of(response(200, contentType, "\ufeff\n  " + challengePage, null, null))));
+            nextFetchSlot().set(0L);
+
+            invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.OPEN_PHISH);
+
+            assertThat(snapshot(Descriptor.OPEN_PHISH)).as(contentType).containsExactly("old.example");
+        }
+    }
+
+    @Test
     void attemptFetchReportsParseFailuresAsIoFailures() {
         assertReflectionCause(IOException.class, () -> fetchAttempt(Descriptor.OPEN_PHISH,
                 "https://feed.test/oversized", null, null,
