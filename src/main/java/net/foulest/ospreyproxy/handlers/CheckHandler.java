@@ -69,7 +69,7 @@ import java.util.regex.Pattern;
  * lands, so the page fills in progressively like a multivendor scanner. This endpoint is the only
  * browser-facing surface: the per-provider endpoints stay reachable only by the extension. Because
  * one call touches every provider, the endpoint is gated by its own captcha and its own stricter
- * per-IP and global rate limits, and it delegates the actual per-provider work to
+ * per-IP rate limits (there is no global limit), and it delegates the actual per-provider work to
  * {@link ProxyHandler#resolveForCheck} so caching, coalescing, and circuit breaking are shared with
  * the extension path rather than duplicated.
  */
@@ -114,7 +114,7 @@ public class CheckHandler {
     private final Duration turnstileTimeout;
     private final HttpClient turnstileClient;
 
-    // Per-IP rate-limit definitions and a global limiter shared across all callers
+    // Per-IP rate-limit definitions
     private final Bandwidth burstBandwidth;
     private final Bandwidth sustainedBandwidth;
 
