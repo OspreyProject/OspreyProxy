@@ -71,6 +71,7 @@ public class UpdateService {
     private static final String RELEASES_FILE = "releases.json";
     private static final String CHANNELS_FILE = "channels.json";
     private static final String SHA_256 = "SHA-256";
+    private static final String COMMENT_KEY_PREFIX = "//";
 
     // The only CRX filenames the download endpoint serves: one path segment, so it maps to a file directly
     // inside the updates directory, and no character that would need encoding in the codebase URL
@@ -431,8 +432,9 @@ public class UpdateService {
 
     /**
      * Parses the {@code channels} object into a channel-to-pin map with lowercased channel names. When
-     * the file is missing or empty (or its {@code channels} object is empty), a single {@code stable}
-     * channel tracking {@code latest} is assumed so the server is useful out of the box.
+     * the file is missing or empty (or its {@code channels} object is empty or holds only comment keys
+     * beginning with {@code //}), a single {@code stable} channel tracking {@code latest} is assumed so the
+     * server is useful out of the box.
      *
      * @param channelsDoc The parsed channels document, or {@code null}.
      * @return The channel-to-pin map, or {@code null} when the document is misshapen: it has content but
@@ -447,21 +449,30 @@ public class UpdateService {
                 return null;
             }
 
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                String name = Objects.requireNonNullElse(asString(entry.getKey()), "");
+            boolean declaresChannels = false;
 
-                if (name.isBlank()) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                String name = Objects.requireNonNullElse(asString(entry.getKey()), "").strip();
+
+                // Keys beginning with // are comments, as the example configuration documents
+                if (name.startsWith(COMMENT_KEY_PREFIX)) {
+                    continue;
+                }
+
+                declaresChannels = true;
+
+                if (name.isEmpty()) {
                     continue;
                 }
 
                 String pin = pinOf(entry.getValue());
 
                 if (pin != null) {
-                    pins.put(name.strip().toLowerCase(Locale.ROOT), pin);
+                    pins.put(name.toLowerCase(Locale.ROOT), pin);
                 }
             }
 
-            if (pins.isEmpty() && !map.isEmpty()) {
+            if (pins.isEmpty() && declaresChannels) {
                 log.warn("[updates] channels.json has no usable channel pin");
                 return null;
             }

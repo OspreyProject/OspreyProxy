@@ -73,6 +73,34 @@ class UpdateServiceTest {
     }
 
     @Test
+    void commentKeysInsideTheChannelsObjectAreNotChannels() throws Exception {
+        Files.writeString(updatesDirectory.resolve("releases.json"), """
+                {"releases":[{"version":"2.0.6","crx":"osprey-2.0.6.crx"}]}
+                """);
+        Files.writeString(updatesDirectory.resolve("channels.json"), """
+                {"channels":{"//":"Pin stable to roll back.","//1":{"version":"2.0.6"},"stable":"latest"}}
+                """);
+        UpdateService service = new UpdateService(updatesDirectory.toString(), "https://updates.example", "");
+
+        service.init();
+
+        Assertions.assertThat(service.catalog().channelPins()).containsOnlyKeys("stable");
+        Assertions.assertThat(service.resolve("stable").version()).isEqualTo("2.0.6");
+    }
+
+    @Test
+    void aChannelsObjectHoldingOnlyCommentsFallsBackToTheDefaultChannel() throws Exception {
+        Files.writeString(updatesDirectory.resolve("channels.json"), """
+                {"channels":{"//":"No channels configured yet."}}
+                """);
+        UpdateService service = new UpdateService(updatesDirectory.toString(), "https://updates.example", "");
+
+        service.init();
+
+        Assertions.assertThat(service.catalog().channelPins()).containsOnly(Map.entry("stable", "latest"));
+    }
+
+    @Test
     void releasesWhoseCrxTheDownloadEndpointRejectsAreNeverOffered() throws Exception {
         Files.createDirectories(updatesDirectory.resolve("builds"));
         Files.write(updatesDirectory.resolve("builds").resolve("osprey-2.0.6.crx"), new byte[]{1});
