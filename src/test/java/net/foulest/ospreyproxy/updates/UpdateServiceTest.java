@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 class UpdateServiceTest {
@@ -149,6 +150,67 @@ class UpdateServiceTest {
     }
 
     @Test
+    void parseableButMisshapenCatalogEditsKeepThePreviousCatalog() throws Exception {
+        Path releases = updatesDirectory.resolve("releases.json");
+        Path channels = updatesDirectory.resolve("channels.json");
+        String goodReleases = """
+                {"releases":[{"version":"2.0.0","crx":"a.crx"},{"version":"2.0.1","crx":"b.crx"}]}
+                """;
+        Files.writeString(releases, goodReleases);
+        Files.writeString(channels, "{\"channels\":{\"stable\":\"2.0.0\"}}");
+        UpdateService service = new UpdateService(updatesDirectory.toString(), "https://updates.example", "");
+        service.init();
+        Assertions.assertThat(service.resolve("stable").version()).isEqualTo("2.0.0");
+
+        long stamp = System.currentTimeMillis();
+
+        for (String badChannels : new String[]{
+                "{\"chanels\":{\"stable\":\"2.0.0\"}}",
+                "{\"channels\":{\"stable\":2.1}}",
+                "{\"channels\":[\"stable\"]}"}) {
+            stamp += 5_000;
+            rewrite(service, channels, badChannels, stamp);
+
+            Assertions.assertThat(service.catalog().channelPins()).as(badChannels)
+                    .containsExactly(Map.entry("stable", "2.0.0"));
+            Assertions.assertThat(service.resolve("stable").version()).as(badChannels).isEqualTo("2.0.0");
+        }
+
+        for (String badReleases : new String[]{
+                "{\"release\":[{\"version\":\"2.0.0\",\"crx\":\"a.crx\"}]}",
+                "{\"releases\":{\"version\":\"2.0.0\",\"crx\":\"a.crx\"}}",
+                "{\"releases\":[{\"version\":\"2.0.0\"},{\"crx\":\"b.crx\"}]}"}) {
+            stamp += 5_000;
+            rewrite(service, releases, badReleases, stamp);
+
+            Assertions.assertThat(service.catalog().releases()).as(badReleases)
+                    .extracting(Release::version).containsExactly("2.0.1", "2.0.0");
+            Assertions.assertThat(service.resolve("stable").version()).as(badReleases).isEqualTo("2.0.0");
+        }
+
+        // Well-formed edits still apply, including the documented empty-channels default
+        rewrite(service, releases, goodReleases, stamp + 5_000);
+        rewrite(service, channels, "{\"channels\":{\"stable\":\"2.0.1\"}}", stamp + 10_000);
+        Assertions.assertThat(service.resolve("stable").version()).isEqualTo("2.0.1");
+
+        rewrite(service, channels, "{\"channels\":{}}", stamp + 15_000);
+        Assertions.assertThat(service.catalog().channelPins()).containsExactly(Map.entry("stable", "latest"));
+
+        rewrite(service, channels, "{\"channels\":{\"stable\":\"2.0.0\"}}", stamp + 20_000);
+        rewrite(service, channels, "{}", stamp + 25_000);
+        Assertions.assertThat(service.catalog().channelPins()).containsExactly(Map.entry("stable", "latest"));
+
+        rewrite(service, releases, "{\"releases\":[]}", stamp + 30_000);
+        Assertions.assertThat(service.catalog().releases()).isEmpty();
+    }
+
+    private static void rewrite(UpdateService service, Path file, String content, long modifiedMillis) throws Exception {
+        Files.writeString(file, content);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(modifiedMillis));
+        setLastStatNanos(service, System.nanoTime() - 2_000_000_000L);
+    }
+
+    @Test
     void servesCrxFromNonNormalizedUpdatesDirectory() throws Exception {
         Files.write(updatesDirectory.resolve("package.crx"), new byte[]{1});
         Path nonNormalized = updatesDirectory.resolve("sub").resolve("..");
@@ -199,8 +261,9 @@ class UpdateServiceTest {
 
         nonList.init();
 
+        // Misshapen files are treated as unreadable, so the (empty) startup catalog is kept
         Assertions.assertThat(nonList.catalog().releases()).isEmpty();
-        Assertions.assertThat(nonList.catalog().channelPins()).containsEntry("stable", "latest");
+        Assertions.assertThat(nonList.catalog().channelPins()).isEmpty();
 
         Files.writeString(releases, """
                 {"releases":[{"crx":"missing-version.crx"},{"version":"missing-crx"},
@@ -211,7 +274,12 @@ class UpdateServiceTest {
         invalidEntries.init();
 
         Assertions.assertThat(invalidEntries.catalog().releases()).isEmpty();
+        Assertions.assertThat(invalidEntries.catalog().channelPins()).isEmpty();
 
+        Files.writeString(releases, """
+                {"app_id":"document-app","releases":[]}
+                """);
+        Files.delete(updatesDirectory.resolve("channels.json"));
         UpdateService configured = new UpdateService(updatesDirectory.toString(), "https://updates.example", "configured");
         configured.init();
 

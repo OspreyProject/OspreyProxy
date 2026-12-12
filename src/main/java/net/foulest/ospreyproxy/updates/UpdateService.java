@@ -50,7 +50,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * </ul>
  * Both files are re-read automatically when either one's modification time changes, checked at most once
  * per second, so staging and rollbacks take effect within about a second without a restart. A read
- * failure keeps the last-known-good catalog in place rather than dropping to an empty one, mirroring the
+ * failure, or a file that parses but has the wrong shape (a misspelled or wrongly typed key, or entries
+ * none of which are usable), keeps the last-known-good catalog in place rather than dropping to an empty
+ * one or resetting pins, mirroring the
  * fail-safe posture used elsewhere: a bad edit or a transient I/O error never turns into "no updates
  * offered" in a way that could surprise a fleet.
  * <p>
@@ -277,7 +279,7 @@ public class UpdateService {
 
     /**
      * Reads and parses both catalog files and atomically replaces the in-memory catalog. On a read or
-     * parse failure the previous catalog is kept in place, so a bad edit never drops the fleet to no
+     * parse failure, or a misshapen file, the previous catalog is kept in place, so a bad edit never drops the fleet to no
      * updates. Records the files' modification times so the next {@link #maybeReload()} is a no-op until
      * they change again.
      */
@@ -289,36 +291,31 @@ public class UpdateService {
 
         Map<String, Object> releasesDoc = readJson(releasesPath);
         Map<String, Object> channelsDoc = readJson(channelsPath);
+        List<Release> releases = releasesDoc == null ? new ArrayList<>() : parseReleases(releasesDoc);
+        Map<String, String> channelPins = parseChannels(channelsDoc);
 
-        // A missing file is a valid, if empty, state; a present-but-unparseable one keeps the
-        // last-known-good catalog rather than blanking it (or, for channels, resetting every pin to latest).
-        Path unreadable = releasesDoc == null && Files.exists(releasesPath) ? releasesPath
-                : channelsDoc == null && Files.exists(channelsPath) ? channelsPath : null;
+        // A missing file is a valid, if empty, state. A present file that is unparseable, or that parses
+        // but has the wrong shape (a misspelled or wrongly typed key, or entries none of which are usable),
+        // keeps the last-known-good catalog rather than blanking it (or, for channels, resetting every pin
+        // to latest), since either is far more likely an editing mistake than an intended change.
+        Path unreadable = (releasesDoc == null && Files.exists(releasesPath)) || releases == null ? releasesPath
+                : (channelsDoc == null && Files.exists(channelsPath)) || channelPins == null ? channelsPath : null;
 
-        if (unreadable != null) {
-            log.warn("[updates] Keeping previous catalog; {} could not be read or parsed", unreadable);
+        if (unreadable != null || releases == null || channelPins == null) {
+            log.warn("[updates] Keeping previous catalog; {} could not be read, parsed, or used", unreadable);
             releasesModifiedMillis = releasesStamp;
             channelsModifiedMillis = channelsStamp;
             return;
         }
 
         String appId = configuredAppId;
-        List<Release> releases = new ArrayList<>();
 
-        if (releasesDoc != null) {
-            Object docAppId = releasesDoc.get("app_id");
-
-            if (appId.isEmpty() && docAppId instanceof String s) {
-                appId = s.strip();
-            }
-
-            releases = parseReleases(releasesDoc.get("releases"));
+        if (releasesDoc != null && appId.isEmpty() && releasesDoc.get("app_id") instanceof String s) {
+            appId = s.strip();
         }
 
         // Newest first, so a "latest" channel resolves to element zero.
         releases.sort((a, b) -> UpdateCatalog.compareVersions(b.version(), a.version()));
-
-        Map<String, String> channelPins = parseChannels(channelsDoc);
         catalog = new UpdateCatalog(appId, releases, channelPins);
 
         releasesModifiedMillis = releasesStamp;
@@ -327,16 +324,22 @@ public class UpdateService {
 
     /**
      * Parses the {@code releases} array into {@link Release} records, skipping any entry that lacks a
-     * version or a CRX filename.
+     * version or a CRX filename. An empty document is an empty catalog.
      *
-     * @param raw The value under the {@code releases} key.
-     * @return The parsed releases in file order.
+     * @param releasesDoc The parsed releases document.
+     * @return The parsed releases in file order, or {@code null} when the document is misshapen: it has
+     * content but no {@code releases} array, or a non-empty array with no usable entry.
      */
-    private static @NonNull List<Release> parseReleases(@Nullable Object raw) {
+    private static @Nullable List<Release> parseReleases(@NonNull Map<String, Object> releasesDoc) {
         List<Release> releases = new ArrayList<>();
 
-        if (!(raw instanceof List<?> list)) {
+        if (releasesDoc.isEmpty()) {
             return releases;
+        }
+
+        if (!(releasesDoc.get("releases") instanceof List<?> list)) {
+            log.warn("[updates] releases.json has no 'releases' array");
+            return null;
         }
 
         for (Object element : list) {
@@ -359,23 +362,32 @@ public class UpdateService {
                     asString(map.get("min_browser_version")),
                     asString(map.get("rollback_of"))));
         }
+
+        if (releases.isEmpty() && !list.isEmpty()) {
+            log.warn("[updates] releases.json has no usable release entry");
+            return null;
+        }
         return releases;
     }
 
     /**
      * Parses the {@code channels} object into a channel-to-pin map with lowercased channel names. When
-     * the file is missing or empty, a single {@code stable} channel tracking {@code latest} is assumed so
-     * the server is useful out of the box.
+     * the file is missing or empty (or its {@code channels} object is empty), a single {@code stable}
+     * channel tracking {@code latest} is assumed so the server is useful out of the box.
      *
      * @param channelsDoc The parsed channels document, or {@code null}.
-     * @return The channel-to-pin map.
+     * @return The channel-to-pin map, or {@code null} when the document is misshapen: it has content but
+     * no {@code channels} object, or a non-empty object with no usable pin.
      */
-    private static @NonNull Map<String, String> parseChannels(@Nullable Map<String, Object> channelsDoc) {
+    private static @Nullable Map<String, String> parseChannels(@Nullable Map<String, Object> channelsDoc) {
         Map<String, String> pins = new HashMap<>();
 
-        Object channels = channelsDoc == null ? null : channelsDoc.get("channels");
+        if (channelsDoc != null && !channelsDoc.isEmpty()) {
+            if (!(channelsDoc.get("channels") instanceof Map<?, ?> map)) {
+                log.warn("[updates] channels.json has no 'channels' object");
+                return null;
+            }
 
-        if (channels instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 String name = Objects.requireNonNullElse(asString(entry.getKey()), "");
 
@@ -388,6 +400,11 @@ public class UpdateService {
                 if (pin != null) {
                     pins.put(name.strip().toLowerCase(Locale.ROOT), pin);
                 }
+            }
+
+            if (pins.isEmpty() && !map.isEmpty()) {
+                log.warn("[updates] channels.json has no usable channel pin");
+                return null;
             }
         }
 
