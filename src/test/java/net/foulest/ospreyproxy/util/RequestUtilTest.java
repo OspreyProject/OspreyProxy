@@ -4,6 +4,10 @@
  */
 package net.foulest.ospreyproxy.util;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.bucket4j.Bucket;
 import jakarta.servlet.http.HttpServletRequest;
 import net.foulest.ospreyproxy.exceptions.StatusCodeException;
@@ -14,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Method;
 import java.net.URI;
@@ -135,6 +140,45 @@ class RequestUtilTest {
             RequestUtil.setTrustedProxies(List.of("proxy.internal", "10.0.0.9"));
             Assertions.assertThat(RequestUtil.getTrustedProxies()).containsExactly("10.0.0.9");
         } finally {
+            RequestUtil.setTrustedProxies(List.of("127.0.0.1", "::1"));
+        }
+    }
+
+    @Test
+    void setTrustedProxiesFailsWhenEveryConfiguredEntryIsRejected() {
+        try {
+            // A CIDR range and a hostname are both rejected, which would leave no proxy trusted
+            Assertions.assertThatThrownBy(() -> RequestUtil.setTrustedProxies(List.of("10.0.0.0/8", "proxy.internal")))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("10.0.0.0/8");
+            Assertions.assertThat(RequestUtil.getTrustedProxies()).containsExactlyInAnyOrder("127.0.0.1", "0:0:0:0:0:0:0:1");
+
+            // An empty setting still means "trust no proxy"
+            RequestUtil.setTrustedProxies(List.of(" "));
+            Assertions.assertThat(RequestUtil.getTrustedProxies()).isEmpty();
+        } finally {
+            RequestUtil.setTrustedProxies(List.of("127.0.0.1", "::1"));
+        }
+    }
+
+    @Test
+    void setTrustedProxiesWarnsAboutEachRejectedEntry() {
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestUtil.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            RequestUtil.setTrustedProxies(List.of("10.0.0.0/8", "10.0.0.9"));
+
+            Assertions.assertThat(RequestUtil.getTrustedProxies()).containsExactly("10.0.0.9");
+            Assertions.assertThat(appender.list)
+                    .anySatisfy(event -> {
+                        Assertions.assertThat(event.getLevel()).isEqualTo(Level.WARN);
+                        Assertions.assertThat(event.getFormattedMessage()).contains("10.0.0.0/8");
+                    });
+        } finally {
+            logger.detachAppender(appender);
             RequestUtil.setTrustedProxies(List.of("127.0.0.1", "::1"));
         }
     }

@@ -69,20 +69,42 @@ public final class RequestUtil {
     private static volatile Set<String> trustedProxies = Set.of("127.0.0.1", "0:0:0:0:0:0:0:1");
 
     /**
-     * Sets the addresses whose {@code X-Real-IP} header is trusted.
+     * Sets the addresses whose {@code X-Real-IP} header is trusted. Blank entries are skipped, and
+     * an entry that is not an IP literal (a CIDR range or a hostname) is logged and skipped. When
+     * every non-blank entry is rejected this fails instead, since trusting no proxy would put every
+     * client behind it in the proxy's rate-limit buckets.
      *
      * @param addresses The trusted proxy IP literals.
+     * @throws IllegalArgumentException If entries were given and none is an IP literal.
      */
     public static void setTrustedProxies(@NonNull Collection<String> addresses) {
         Set<String> normalized = new HashSet<>();
+        List<String> rejected = new ArrayList<>();
 
         for (String address : addresses) {
+            if (address.isBlank()) {
+                continue;
+            }
+
             String ip = canonicalIpLiteral(address);
 
-            if (ip != null) {
+            if (ip == null) {
+                rejected.add(address.strip());
+            } else {
                 normalized.add(ip);
             }
         }
+
+        if (!rejected.isEmpty()) {
+            if (normalized.isEmpty()) {
+                throw new IllegalArgumentException("osprey.proxy.trusted-addresses has no IP literal (CIDR ranges "
+                        + "and hostnames are not supported): " + rejected);
+            }
+
+            log.warn("[security] Ignoring trusted proxy entries that are not IP literals (CIDR ranges and "
+                    + "hostnames are not supported): {}", rejected);
+        }
+
         trustedProxies = Set.copyOf(normalized);
     }
 
