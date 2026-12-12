@@ -171,6 +171,9 @@ class ScanStoreTest {
         Mockito.when(jdbc.query(anyString(), any(RowMapper.class), eq(5))).thenReturn(List.of(RECORD));
         Assertions.assertThat(store.findUnpublished(5)).containsExactly(RECORD);
 
+        Mockito.when(jdbc.query(anyString(), any(RowMapper.class), eq("example.com"), eq(5))).thenReturn(List.of(RECORD));
+        Assertions.assertThat(store.findUnpublishedForHost("example.com", 5)).containsExactly(RECORD);
+
         Mockito.when(jdbc.query(anyString(), any(RowMapper.class), eq(10L), eq(5))).thenReturn(List.of(RECORD));
         Assertions.assertThat(store.findIndexableSince(10, 5)).containsExactly(RECORD);
 
@@ -178,7 +181,7 @@ class ScanStoreTest {
         Assertions.assertThat(store.pruneStale(10, 2)).isEqualTo(3);
 
         Mockito.doThrow(new RuntimeException("db")).when(jdbc).batchUpdate(anyString(), anyList());
-        store.markPublished(List.of("url"), 20);
+        store.markPublished(List.of(RECORD), 20);
         store.markPublished(List.of(), 20);
         Mockito.verify(jdbc, Mockito.times(1)).batchUpdate(anyString(), anyList());
     }
@@ -189,10 +192,12 @@ class ScanStoreTest {
         ScanStore store = new ScanStore(jdbc, 1, 2);
         Mockito.when(jdbc.query(anyString(), any(RowMapper.class), anyInt())).thenThrow(new RuntimeException("db"));
         Mockito.when(jdbc.query(anyString(), any(RowMapper.class), anyLong(), anyInt())).thenThrow(new RuntimeException("db"));
+        Mockito.when(jdbc.query(anyString(), any(RowMapper.class), anyString(), anyInt())).thenThrow(new RuntimeException("db"));
         Mockito.when(jdbc.update(anyString(), anyLong(), anyInt())).thenThrow(new RuntimeException("db"));
         Mockito.doThrow(new RuntimeException("db")).when(jdbc).update(anyString(), any(Object[].class));
 
         Assertions.assertThat(store.findUnpublished(1)).isEmpty();
+        Assertions.assertThat(store.findUnpublishedForHost("example.com", 1)).isEmpty();
         Assertions.assertThat(store.findIndexableSince(1, 1)).isEmpty();
         Assertions.assertThat(store.pruneStale(1, 1)).isZero();
         Assertions.assertThatCode(() -> store.upsert(RECORD)).doesNotThrowAnyException();
@@ -202,7 +207,7 @@ class ScanStoreTest {
     void failsSoftlyWhenPublicationOrSerializationFails() throws Exception {
         JdbcTemplate jdbc = Mockito.mock(JdbcTemplate.class);
         Mockito.doThrow(new IllegalStateException("offline")).when(jdbc).batchUpdate(anyString(), anyList());
-        new ScanStore(jdbc, 1, 1).markPublished(List.of("url"), 1);
+        new ScanStore(jdbc, 1, 1).markPublished(List.of(RECORD), 1);
 
         Method write = ScanStore.class.getDeclaredMethod("writeResults", Map.class);
         write.setAccessible(true);
@@ -219,14 +224,20 @@ class ScanStoreTest {
         store.markPublished(List.of(), 5L);
         Mockito.verify(jdbc, Mockito.never()).batchUpdate(anyString(), anyList());
 
-        store.markPublished(List.of("https://a.example", "https://b.example"), 7L);
+        ScanRecord first = new ScanRecord("https://a.example", "a.example", "a.example", "malicious",
+                Map.of(), 1, 1, 1, 30, 1, true, null);
+        ScanRecord second = new ScanRecord("https://b.example", "b.example", "b.example", "malicious",
+                Map.of(), 1, 1, 1, 40, 1, true, null);
+        store.markPublished(List.of(first, second), 7L);
 
+        // Each row is matched on the scan time it was read with, so a rescan since then stays unpublished
         ArgumentCaptor<List<Object[]>> batch = ArgumentCaptor.forClass(List.class);
         Mockito.verify(jdbc).batchUpdate(
-                eq("UPDATE scan_result SET published_at = ? WHERE canonical_url = ?"),
+                eq("UPDATE scan_result SET published_at = ? "
+                        + "WHERE canonical_url = ? AND last_scanned_at = ? AND published_at IS NULL"),
                 batch.capture());
         Assertions.assertThat(batch.getValue()).hasSize(2);
-        Assertions.assertThat(batch.getValue().getFirst()).containsExactly(7L, "https://a.example");
-        Assertions.assertThat(batch.getValue().get(1)).containsExactly(7L, "https://b.example");
+        Assertions.assertThat(batch.getValue().getFirst()).containsExactly(7L, "https://a.example", 30L);
+        Assertions.assertThat(batch.getValue().get(1)).containsExactly(7L, "https://b.example", 40L);
     }
 }

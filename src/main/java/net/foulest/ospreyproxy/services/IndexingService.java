@@ -109,31 +109,24 @@ public class IndexingService {
             return;
         }
 
-        List<ScanRecord> pending = store.findUnpublished(batchLimit);
+        // Testing mode asks the store for the test host only, so older records for other hosts can
+        // never fill the batch; those records stay unpublished
+        List<ScanRecord> pending = testHost.isBlank()
+                ? store.findUnpublished(batchLimit)
+                : store.findUnpublishedForHost(testHost, batchLimit);
 
         if (pending.isEmpty()) {
             return;
         }
 
         List<String> pageUrls = new ArrayList<>(pending.size());
-        List<String> canonicalUrls = new ArrayList<>(pending.size());
 
         for (ScanRecord scanRecord : pending) {
-            // Testing mode: skip everything except the test host; skipped records stay unpublished
-            if (!testHost.isBlank() && !testHost.equalsIgnoreCase(scanRecord.host())) {
-                continue;
-            }
-
             pageUrls.add(scanRecord.pageUrl());
-            canonicalUrls.add(scanRecord.canonicalUrl());
-        }
-
-        if (pageUrls.isEmpty()) {
-            return;
         }
 
         if (submit(pageUrls)) {
-            store.markPublished(canonicalUrls, System.currentTimeMillis());
+            store.markPublished(pending, System.currentTimeMillis());
             log.warn("[indexing] Announced {} URL(s) to IndexNow", pageUrls.size());
         }
     }

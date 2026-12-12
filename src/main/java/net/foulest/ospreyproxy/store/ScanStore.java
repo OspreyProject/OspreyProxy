@@ -218,6 +218,27 @@ public class ScanStore {
     }
 
     /**
+     * Returns indexable records for one host that have not yet been announced to search engines.
+     *
+     * @param host The lowercased host, as stored.
+     * @param limit The maximum number of records to return.
+     * @return Unpublished indexable records for the host, oldest first.
+     */
+    public @NonNull List<ScanRecord> findUnpublishedForHost(@NonNull String host, int limit) {
+        try {
+            return jdbc.query("""
+                    SELECT * FROM scan_result
+                    WHERE indexable = 1 AND published_at IS NULL AND host = ?
+                    ORDER BY last_scanned_at ASC
+                    LIMIT ?
+                    """, mapper, host, limit);
+        } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
+            log.warn("[store] findUnpublishedForHost failed: {}", e.getClass().getName());
+            return List.of();
+        }
+    }
+
+    /**
      * Returns indexable records last scanned at or after the given time, for the build-time page feed.
      *
      * @param sinceMillis Lower bound on {@code last_scanned_at}, in epoch millis.
@@ -293,20 +314,23 @@ public class ScanStore {
     }
 
     /**
-     * Marks a batch of records as announced to search engines.
+     * Marks a batch of records as announced to search engines. A record rescanned since it was read
+     * keeps its cleared publish time, so the publisher announces the newer verdict on its next run.
      *
-     * @param canonicalUrls The canonical URLs to mark.
+     * @param scanRecords The records that were submitted, as read from the store.
      * @param timestamp The publish timestamp, in epoch millis.
      */
-    public void markPublished(@NonNull Collection<String> canonicalUrls, long timestamp) {
-        if (canonicalUrls.isEmpty()) {
+    public void markPublished(@NonNull Collection<ScanRecord> scanRecords, long timestamp) {
+        if (scanRecords.isEmpty()) {
             return;
         }
 
         try {
-            jdbc.batchUpdate("UPDATE scan_result SET published_at = ? WHERE canonical_url = ?",
-                    canonicalUrls.stream()
-                            .map(url -> new Object[]{timestamp, url})
+            jdbc.batchUpdate("UPDATE scan_result SET published_at = ? "
+                            + "WHERE canonical_url = ? AND last_scanned_at = ? AND published_at IS NULL",
+                    scanRecords.stream()
+                            .map(scanRecord -> new Object[]{timestamp, scanRecord.canonicalUrl(),
+                                    scanRecord.lastScannedAt()})
                             .toList());
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             log.warn("[store] markPublished failed: {}", e.getClass().getName());

@@ -5,13 +5,16 @@
 package net.foulest.ospreyproxy.services;
 
 import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariDataSource;
 import net.foulest.ospreyproxy.TestHttpServer;
 import net.foulest.ospreyproxy.store.ScanRecord;
 import net.foulest.ospreyproxy.store.ScanStore;
+import net.foulest.ospreyproxy.store.StoreConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
@@ -19,8 +22,10 @@ import java.lang.reflect.Field;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -53,6 +58,67 @@ class IndexingServiceTest {
     }
 
     @Test
+    void rescanDuringSubmissionKeepsTheRecordQueuedForReannouncement() throws Exception {
+        try (HikariDataSource dataSource = (HikariDataSource) new StoreConfig().scanDataSource(":memory:", 1000)) {
+            ScanStore store = new ScanStore(new JdbcTemplate(dataSource), 0, 10);
+            store.init();
+            store.upsert(rootRecord("rescanned.example", 1000));
+
+            // The rescan lands while IndexNow is handling the batch that still holds the older verdict
+            HttpServer server = TestHttpServer.start(exchange -> {
+                store.upsert(rootRecord("rescanned.example", 2000));
+                TestHttpServer.respondAfter(0, 200, "").handle(exchange);
+            });
+
+            try {
+                new IndexingService(store, "key", "", TestHttpServer.url(server), "", 10, 5).publish();
+            } finally {
+                server.stop(0);
+            }
+
+            ScanRecord stored = store.get("https://rescanned.example");
+            assertThat(stored).isNotNull();
+            assertThat(stored.lastScannedAt()).isEqualTo(2000);
+            assertThat(stored.publishedAt()).isNull();
+        }
+    }
+
+    @Test
+    void testingModeSubmitsTheTestHostEvenBehindAFullBatchOfOtherHosts() throws Exception {
+        try (HikariDataSource dataSource = (HikariDataSource) new StoreConfig().scanDataSource(":memory:", 1000)) {
+            ScanStore store = new ScanStore(new JdbcTemplate(dataSource), 0, 10);
+            store.init();
+            store.upsert(rootRecord("older-one.example", 1));
+            store.upsert(rootRecord("older-two.example", 2));
+            store.upsert(rootRecord("target.example", 3));
+
+            List<String> bodies = new CopyOnWriteArrayList<>();
+            HttpServer server = TestHttpServer.start(exchange -> {
+                bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                TestHttpServer.respondAfter(0, 200, "").handle(exchange);
+            });
+
+            try {
+                // A batch limit of two is filled by older records for other hosts
+                new IndexingService(store, "key", "", TestHttpServer.url(server), "TARGET.example", 2, 5).publish();
+            } finally {
+                server.stop(0);
+            }
+
+            assertThat(bodies).singleElement().asString()
+                    .contains("https://osprey.ac/check/target.example/")
+                    .doesNotContain("older-one.example", "older-two.example");
+            assertThat(store.get("https://target.example").publishedAt()).isNotNull();
+            assertThat(store.get("https://older-one.example").publishedAt()).isNull();
+        }
+    }
+
+    private static ScanRecord rootRecord(String host, long scannedAt) {
+        return new ScanRecord("https://" + host, host, host, "malicious", Map.of("provider", List.of("malicious")),
+                1, 1, scannedAt, scannedAt, 1, true, null);
+    }
+
+    @Test
     void skipsWhenKeyIsBlankOrNoRecordsArePending() {
         ScanStore store = Mockito.mock(ScanStore.class);
         new IndexingService(store, "", "", "https://index.invalid", "", 10, 1).publish();
@@ -65,29 +131,30 @@ class IndexingServiceTest {
     }
 
     @Test
-    void testingHostLeavesOtherRecordsUnpublished() {
+    void testingHostOnlyAsksTheStoreForThatHost() {
         ScanStore store = Mockito.mock(ScanStore.class);
-        Mockito.when(store.findUnpublished(10)).thenReturn(List.of(RECORD));
+        Mockito.when(store.findUnpublishedForHost("other.example", 10)).thenReturn(List.of());
 
-        new IndexingService(store, "key", "", "https://index.invalid", "other.example", 10, 1).publish();
+        new IndexingService(store, "key", "", "https://index.invalid", " Other.Example ", 10, 1).publish();
 
-        Mockito.verify(store).findUnpublished(10);
+        Mockito.verify(store).findUnpublishedForHost("other.example", 10);
+        Mockito.verify(store, Mockito.never()).findUnpublished(anyInt());
         Mockito.verify(store, Mockito.never()).markPublished(anyList(), anyLong());
     }
 
     @Test
-    void acceptedSubmissionMarksExactlySubmittedCanonicalUrls() throws Exception {
+    void acceptedSubmissionMarksExactlySubmittedRecords() throws Exception {
         ScanStore store = Mockito.mock(ScanStore.class);
-        Mockito.when(store.findUnpublished(10)).thenReturn(List.of(RECORD));
+        Mockito.when(store.findUnpublishedForHost("example.com", 10)).thenReturn(List.of(RECORD));
         IndexingService service = new IndexingService(store, "key", "", "https://index.invalid", "EXAMPLE.COM", 10, 1);
         HttpClient client = mockClientWithStatus(200);
         setClient(service, client);
 
         service.publish();
 
-        ArgumentCaptor<List<String>> urls = ArgumentCaptor.forClass(List.class);
-        Mockito.verify(store).markPublished(urls.capture(), anyLong());
-        assertThat(urls.getValue()).containsExactly(RECORD.canonicalUrl());
+        ArgumentCaptor<List<ScanRecord>> records = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(store).markPublished(records.capture(), anyLong());
+        assertThat(records.getValue()).containsExactly(RECORD);
         ArgumentCaptor<HttpRequest> request = ArgumentCaptor.forClass(HttpRequest.class);
         Mockito.verify(client).send(request.capture(), any(HttpResponse.BodyHandler.class));
         assertThat(request.getValue().uri()).hasToString("https://index.invalid");
