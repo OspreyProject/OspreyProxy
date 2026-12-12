@@ -10,6 +10,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -436,6 +437,23 @@ class ContactHandlerTest {
         handler.shutdown();
 
         verify(jdbc).update(contains("SET verified_at = 0, token_hash = ?"), any(Object[].class));
+    }
+
+    @Test
+    void submitAcceptsPlusAddressedAndApostropheAddresses() {
+        for (String email : new String[]{"user+tag@gmail.com", "o'brien@example.com"}) {
+            ContactHandler handler = handler(mock(JdbcTemplate.class), null, false, "");
+            Map<String, Object> body = new HashMap<>(validSubmission());
+            body.put("email", email);
+
+            try {
+                // No mail transport is configured here, so an accepted address reaches the 503 that follows validation
+                ResponseEntity<Map<String, Object>> response = handler.submit(body, request());
+                assertThat(response.getStatusCode().value()).as(email).isEqualTo(503);
+            } finally {
+                handler.shutdown();
+            }
+        }
     }
 
     @Test

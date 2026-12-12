@@ -87,7 +87,9 @@ import java.util.regex.Pattern;
 public class ContactHandler {
 
     private static final String CONTEXT = "contact";
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[\\w\\-.]+@[\\w\\-.]+$");
+    // The local part allows the RFC 5322 dot-atom characters (plus-addressing, apostrophes, and the
+    // rest), matching the page's permissive check; the confirmation email is the real test
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[\\w!#$%&'*+/=?^`{|}~\\-.]+@[\\w\\-.]+$");
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9_-]{40,64}");
     private static final Pattern LINE_CONTROL_PATTERN = Pattern.compile("\\p{Cntrl}");
     private static final Pattern BLOCK_CONTROL_PATTERN = Pattern.compile("[\\p{Cntrl}&&[^\\n\\r\\t]]");
@@ -526,8 +528,9 @@ public class ContactHandler {
     }
 
     /**
-     * Checks an address has the shape {@code local@label.label...tld}: word, hyphen, or dot characters in
-     * the local part (without leading, trailing, or doubled dots), a domain of at least two non-empty labels, and a final label of two or more characters.
+     * Checks an address has the shape {@code local@label.label...tld}: RFC 5322 dot-atom characters in
+     * the local part (without leading, trailing, or doubled dots), a domain of word, hyphen, or dot
+     * characters with at least two non-empty labels, and a final label of two or more characters.
      *
      * @param email The lowercased, trimmed address.
      * @return {@code true} if the address is well-formed.
