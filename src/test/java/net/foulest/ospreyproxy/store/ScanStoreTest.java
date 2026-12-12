@@ -4,6 +4,7 @@
  */
 package net.foulest.ospreyproxy.store;
 
+import com.zaxxer.hikari.HikariDataSource;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -16,6 +17,7 @@ import java.sql.ResultSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.mockito.ArgumentMatchers.*;
 
@@ -239,5 +241,123 @@ class ScanStoreTest {
         Assertions.assertThat(batch.getValue()).hasSize(2);
         Assertions.assertThat(batch.getValue().getFirst()).containsExactly(7L, "https://a.example", 30L);
         Assertions.assertThat(batch.getValue().get(1)).containsExactly(7L, "https://b.example", 40L);
+    }
+
+    // The tests below run the store's SQL against a real in-memory SQLite database, through the same
+    // single-connection pool StoreConfig builds, since the fail-soft catches would hide a broken statement
+
+    @Test
+    void sqliteUpsertCountsRescansKeepsFirstScanAndClearsPublishTimeOnlyForIndexableRescans() {
+        try (HikariDataSource dataSource = sqlite()) {
+            ScanStore store = new ScanStore(new JdbcTemplate(dataSource), 1, 10);
+            store.init();
+
+            store.upsert(sqliteRecord("https://a.example", "a.example", 100, true));
+            store.markPublished(List.of(Objects.requireNonNull(store.get("https://a.example"))), 300L);
+
+            store.upsert(new ScanRecord("https://a.example", "a.example", "a.example", "safe",
+                    Map.of("p", List.of("safe")), 0, 2, 999, 400, 1, false, null));
+            ScanRecord rescanned = Objects.requireNonNull(store.get("https://a.example"));
+
+            Assertions.assertThat(rescanned.primaryResult()).isEqualTo("safe");
+            Assertions.assertThat(rescanned.results()).containsExactly(Map.entry("p", List.of("safe")));
+            Assertions.assertThat(rescanned.flaggedCount()).isZero();
+            Assertions.assertThat(rescanned.totalCount()).isEqualTo(2);
+            Assertions.assertThat(rescanned.firstScannedAt()).isEqualTo(100);
+            Assertions.assertThat(rescanned.lastScannedAt()).isEqualTo(400);
+            Assertions.assertThat(rescanned.scanCount()).isEqualTo(2);
+            Assertions.assertThat(rescanned.indexable()).isFalse();
+            Assertions.assertThat(rescanned.publishedAt()).isEqualTo(300L);
+
+            store.upsert(sqliteRecord("https://a.example", "a.example", 500, true));
+            ScanRecord republished = Objects.requireNonNull(store.get("https://a.example"));
+
+            Assertions.assertThat(republished.scanCount()).isEqualTo(3);
+            Assertions.assertThat(republished.indexable()).isTrue();
+            Assertions.assertThat(republished.publishedAt()).isNull();
+            Assertions.assertThat(store.get("https://missing.example")).isNull();
+        }
+    }
+
+    @Test
+    void sqliteQueriesFilterOnIndexableAndPublishTimeAndMarkOnlyUnchangedRows() {
+        try (HikariDataSource dataSource = sqlite()) {
+            ScanStore store = new ScanStore(new JdbcTemplate(dataSource), 1, 10);
+            store.init();
+            store.upsert(sqliteRecord("https://a.example", "a.example", 10, true));
+            store.upsert(sqliteRecord("https://b.example", "b.example", 20, true));
+            store.upsert(sqliteRecord("https://c.example", "c.example", 30, false));
+            store.upsert(sqliteRecord("https://d.example", "d.example", 40, true));
+            store.markPublished(List.of(Objects.requireNonNull(store.get("https://d.example"))), 50L);
+
+            Assertions.assertThat(store.findUnpublished(10)).extracting(ScanRecord::canonicalUrl)
+                    .containsExactly("https://a.example", "https://b.example");
+            Assertions.assertThat(store.findUnpublished(1)).extracting(ScanRecord::canonicalUrl)
+                    .containsExactly("https://a.example");
+            Assertions.assertThat(store.findUnpublishedForHost("b.example", 10)).extracting(ScanRecord::canonicalUrl)
+                    .containsExactly("https://b.example");
+            Assertions.assertThat(store.findUnpublishedForHost("d.example", 10)).isEmpty();
+            Assertions.assertThat(store.findIndexableSince(20, 10)).extracting(ScanRecord::canonicalUrl)
+                    .containsExactly("https://d.example", "https://b.example");
+
+            // b is rescanned after the publisher read it, so marking the stale read must leave it unpublished
+            ScanRecord staleRead = Objects.requireNonNull(store.get("https://b.example"));
+            store.upsert(sqliteRecord("https://b.example", "b.example", 25, true));
+            store.markPublished(List.of(staleRead), 60L);
+
+            Assertions.assertThat(Objects.requireNonNull(store.get("https://b.example")).publishedAt()).isNull();
+        }
+    }
+
+    @Test
+    void sqlitePruneDeletesOnlyOldNonIndexableRecordsOldestFirstWithinTheLimit() {
+        try (HikariDataSource dataSource = sqlite()) {
+            ScanStore store = new ScanStore(new JdbcTemplate(dataSource), 1, 10);
+            store.init();
+            store.upsert(sqliteRecord("https://old1.example", "old1.example", 1, false));
+            store.upsert(sqliteRecord("https://old2.example", "old2.example", 2, false));
+            store.upsert(sqliteRecord("https://recent.example", "recent.example", 100, false));
+            store.upsert(sqliteRecord("https://kept.example", "kept.example", 0, true));
+
+            Assertions.assertThat(store.pruneStale(50, 1)).isEqualTo(1);
+            Assertions.assertThat(store.get("https://old1.example")).isNull();
+            Assertions.assertThat(store.get("https://old2.example")).isNotNull();
+
+            Assertions.assertThat(store.pruneStale(50, 10)).isEqualTo(1);
+            Assertions.assertThat(store.get("https://old2.example")).isNull();
+            Assertions.assertThat(store.get("https://recent.example")).isNotNull();
+            Assertions.assertThat(store.get("https://kept.example")).isNotNull();
+        }
+    }
+
+    @Test
+    void sqliteInitRetiresIndexablePathRecordsButKeepsHostRoots() {
+        try (HikariDataSource dataSource = sqlite()) {
+            JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+            ScanStore store = new ScanStore(jdbc, 1, 10);
+            store.init();
+            store.upsert(sqliteRecord("https://a.example", "a.example", 10, true));
+            store.upsert(sqliteRecord("https://a.example/login", "a.example", 20, true));
+            store.markPublished(store.findUnpublished(10), 5L);
+
+            // Restarting runs the migration again against the existing table
+            new ScanStore(jdbc, 1, 10).init();
+
+            ScanRecord root = Objects.requireNonNull(store.get("https://a.example"));
+            ScanRecord path = Objects.requireNonNull(store.get("https://a.example/login"));
+            Assertions.assertThat(root.indexable()).isTrue();
+            Assertions.assertThat(root.publishedAt()).isEqualTo(5L);
+            Assertions.assertThat(path.indexable()).isFalse();
+            Assertions.assertThat(path.publishedAt()).isNull();
+        }
+    }
+
+    private static HikariDataSource sqlite() {
+        return (HikariDataSource) new StoreConfig().scanDataSource(":memory:", 1000);
+    }
+
+    private static ScanRecord sqliteRecord(String url, String host, long scannedAt, boolean indexable) {
+        return new ScanRecord(url, host, host, "malicious", Map.of("provider", List.of("malicious")),
+                1, 1, scannedAt, scannedAt, 1, indexable, null);
     }
 }
