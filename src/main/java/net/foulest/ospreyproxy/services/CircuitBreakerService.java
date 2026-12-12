@@ -83,6 +83,33 @@ public class CircuitBreakerService {
     }
 
     /**
+     * Asks the circuit breaker for permission to call the given provider. Unlike {@link #isOpen}, this
+     * enforces the half-open trial limit: once the breaker is half-open, only the configured
+     * {@code permitted-number-of-calls-in-half-open-state} calls are admitted until their outcomes decide
+     * whether it closes or reopens.
+     * <p>
+     * When this returns {@code false} (the call is admitted), the caller holds a permission and must end
+     * the call with exactly one of {@link #recordSuccess}, {@link #recordFailure} or {@link #releasePermission};
+     * an unreturned permission would leave a half-open breaker unable to admit its trial calls.
+     *
+     * @param providerName The unique name of the provider (e.g. "cloudflare-security").
+     * @return {@code true} if the call must be skipped, {@code false} if it may proceed.
+     */
+    public boolean isCallRejected(@NonNull String providerName) {
+        return !circuitBreaker(providerName).tryAcquirePermission();
+    }
+
+    /**
+     * Returns a permission taken by {@link #isCallRejected} for a call that ended without an outcome
+     * worth recording (e.g. an upstream 4xx caused by the query rather than the provider's health).
+     *
+     * @param providerName The unique name of the provider (e.g. "cloudflare-security").
+     */
+    public void releasePermission(@NonNull String providerName) {
+        circuitBreaker(providerName).releasePermission();
+    }
+
+    /**
      * Record a successful call for the given provider, which will help the circuit breaker track the success rate and
      * potentially close the circuit if it was previously open.
      *

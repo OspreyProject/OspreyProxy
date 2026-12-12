@@ -43,6 +43,27 @@ class CircuitBreakerServiceTest {
     }
 
     @Test
+    void halfOpenAdmitsOnlyPermittedCallsAndReleasedPermissionsCanBeReused() {
+        CircuitBreakerRegistry registry = CircuitBreakerRegistry.of(CircuitBreakerConfig.custom()
+                .permittedNumberOfCallsInHalfOpenState(2)
+                .waitDurationInOpenState(Duration.ofMinutes(5))
+                .build());
+        CircuitBreakerService service = new CircuitBreakerService(registry);
+
+        Assertions.assertThat(service.isCallRejected("trial")).isFalse();
+        registry.circuitBreaker("trial").transitionToOpenState();
+        Assertions.assertThat(service.isCallRejected("trial")).isTrue();
+        registry.circuitBreaker("trial").transitionToHalfOpenState();
+
+        Assertions.assertThat(service.isCallRejected("trial")).isFalse();
+        Assertions.assertThat(service.isCallRejected("trial")).isFalse();
+        Assertions.assertThat(service.isCallRejected("trial")).isTrue();
+
+        service.releasePermission("trial");
+        Assertions.assertThat(service.isCallRejected("trial")).isFalse();
+    }
+
+    @Test
     void countsNonIoFailuresSuchAsHttpStatusMarkersTowardOpeningTheCircuit() {
         CircuitBreakerConfig config = CircuitBreakerConfig.custom()
                 .slidingWindowSize(1)

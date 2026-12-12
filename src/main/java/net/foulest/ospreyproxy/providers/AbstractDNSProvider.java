@@ -108,11 +108,25 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
      * @return The {@link LookupVerdict} for this host, or {@link LookupVerdict#RATE_LIMITED} if the circuit breaker is open.
      */
     public final @NonNull LookupVerdict lookupAndCache(@NonNull String host) {
-        if (circuitBreakerService.isOpen(getDisplayName())) {
+        String displayName = getDisplayName();
+
+        // Skips the lookup if the breaker is open, or half-open with its trial calls taken
+        if (circuitBreakerService.isCallRejected(displayName)) {
             return LookupVerdict.RATE_LIMITED;
         }
 
-        LookupVerdict verdict = LookupVerdict.of(lookup(host));
+        // Paths that record no outcome (e.g. a 4xx caused by the query) must return the permission
+        AtomicBoolean outcomeRecorded = new AtomicBoolean();
+        LookupVerdict verdict;
+
+        try {
+            verdict = LookupVerdict.of(lookup(host, outcomeRecorded));
+        } finally {
+            if (!outcomeRecorded.get()) {
+                circuitBreakerService.releasePermission(displayName);
+            }
+        }
+
         putCachedResult(host, verdict);
         return verdict;
     }
@@ -123,10 +137,11 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
      * Handles the full fetch-and-interpret cycle; subclasses only implement {@link #interpret}.
      *
      * @param host The hostname to lookup, e.g. "example.com".
+     * @param outcomeRecorded Set once a success or failure has been recorded with the circuit breaker.
      * @return The {@link LookupResult} for this host.
      */
     @SuppressWarnings("NestedMethodCall")
-    private LookupResult lookup(@NonNull String host) {
+    private LookupResult lookup(@NonNull String host, @NonNull AtomicBoolean outcomeRecorded) {
         String displayName = getDisplayName();
         String url = getApiUrl();
         DNSFormat format = getDnsFormat();
@@ -143,7 +158,7 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
                     : DNSUtil.buildBase64Query(host));
 
             if (MESSAGE_RESPONSE_FORMATS.contains(format)) {
-                byte[] response = fetchDnsMessage(encodedUrl, displayName);
+                byte[] response = fetchBytes(encodedUrl, Accept.DNS_MESSAGE, displayName, outcomeRecorded);
 
                 if (response == null || !isUsableMessage(response)) {
                     if (response != null) {
@@ -155,7 +170,7 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
                 return interpret(response, (Map<String, Object>) null);
             }
 
-            Map<String, Object> response = fetchDnsJson(encodedUrl, displayName);
+            Map<String, Object> response = fetchDnsJson(encodedUrl, displayName, outcomeRecorded);
 
             if (response.isEmpty() || !isUsableJson(response)) {
                 if (!response.isEmpty()) {
@@ -250,27 +265,17 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
     }
 
     /**
-     * Fetches a raw DNS wire-format message from the given URL.
-     *
-     * @param url                 The full URL to fetch.
-     * @param displayName         The provider name for logging.
-     * @return The raw response bytes, or {@code null} on failure.
-     */
-    private byte @Nullable [] fetchDnsMessage(@NonNull String url,
-                                              @NonNull String displayName) {
-        return fetchBytes(url, Accept.DNS_MESSAGE, displayName);
-    }
-
-    /**
      * Fetches a DNS JSON response from the given URL and parses it into a map.
      *
-     * @param url         The full URL to fetch.
-     * @param displayName The provider name for logging.
+     * @param url             The full URL to fetch.
+     * @param displayName     The provider name for logging.
+     * @param outcomeRecorded Set once a success or failure has been recorded with the circuit breaker.
      * @return A map representing the parsed JSON response, or an empty map on failure.
      */
     @SuppressWarnings("NestedMethodCall")
-    private @NonNull Map<String, Object> fetchDnsJson(@NonNull String url, @NonNull String displayName) {
-        byte[] body = fetchBytes(url, Accept.DNS_JSON, displayName);
+    private @NonNull Map<String, Object> fetchDnsJson(@NonNull String url, @NonNull String displayName,
+                                                      @NonNull AtomicBoolean outcomeRecorded) {
+        byte[] body = fetchBytes(url, Accept.DNS_JSON, displayName, outcomeRecorded);
 
         if (body == null) {
             return Map.of();
@@ -290,12 +295,14 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
      * @param url The full URL to fetch.
      * @param accept The Accept header value (also used for Content-Type validation).
      * @param displayName The provider name for logging.
+     * @param outcomeRecorded Set once a success or failure has been recorded with the circuit breaker.
      * @return The raw response bytes, or {@code null} on failure.
      */
     @SuppressWarnings("NestedMethodCall")
     private byte @Nullable [] fetchBytes(@NonNull String url,
                                          @NonNull CharSequence accept,
-                                         @NonNull String displayName) {
+                                         @NonNull String displayName,
+                                         @NonNull AtomicBoolean outcomeRecorded) {
         long startNanos = System.nanoTime();
         CloseableHttpClient client = getDnsHttpClient();
 
@@ -312,8 +319,10 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
 
                     if (statusCode == 429) {
                         circuitBreakerService.recordFailure(displayName, 0L, new RuntimeException("HTTP 429"));
+                        outcomeRecorded.set(true);
                     } else if (statusCode >= 500) {
                         circuitBreakerService.recordFailure(displayName, 0L, new RuntimeException("HTTP " + statusCode));
+                        outcomeRecorded.set(true);
                     } else {
                         log.warn("[{}] Unexpected status code {} for '{}'", displayName, statusCode, url);
                     }
@@ -328,6 +337,7 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
                     log.warn("[{}] Unexpected Content-Type '{}'", displayName, contentType);
                     circuitBreakerService.recordFailure(displayName, System.nanoTime() - startNanos,
                             new IOException("Unexpected Content-Type"));
+                    outcomeRecorded.set(true);
                     return null;
                 }
 
@@ -340,6 +350,7 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
                     EntityUtils.consumeQuietly(entity);
                     log.warn("[{}] Failed to read DNS response body", displayName);
                     circuitBreakerService.recordFailure(displayName, System.nanoTime() - startNanos, e);
+                    outcomeRecorded.set(true);
                     return null;
                 }
 
@@ -349,15 +360,18 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
                     log.warn("[{}] Empty response body after {} ms", displayName, totalElapsedMs);
                     circuitBreakerService.recordFailure(displayName, System.nanoTime() - startNanos,
                             new IOException("Empty response body"));
+                    outcomeRecorded.set(true);
                     return null;
                 }
 
                 circuitBreakerService.recordSuccess(displayName, System.nanoTime() - startNanos);
+                outcomeRecorded.set(true);
                 return body;
             });
         } catch (Exception e) {
             long elapsed = System.nanoTime() - startNanos;
             circuitBreakerService.recordFailure(displayName, elapsed, e);
+            outcomeRecorded.set(true);
             log.warn("[{}] HTTP fetch failed: {} ({})", displayName, e.getMessage(), e.getClass().getName());
             return null;
         }

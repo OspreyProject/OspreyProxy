@@ -1,5 +1,8 @@
 package net.foulest.ospreyproxy.handlers;
 
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import net.foulest.ospreyproxy.exceptions.StatusCodeException;
 import net.foulest.ospreyproxy.providers.AbstractDNSProvider;
@@ -37,9 +40,17 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -99,7 +110,7 @@ class ProxyHandlerTest {
         Provider provider = baseProvider(mock(Provider.class));
         MetricsService metrics = mock(MetricsService.class);
         CircuitBreakerService circuit = mock(CircuitBreakerService.class);
-        when(circuit.isOpen(PROVIDER_NAME)).thenReturn(true);
+        when(circuit.isCallRejected(PROVIDER_NAME)).thenReturn(true);
         ProxyHandler handler = handler(provider, metrics, circuit, mock(CloseableHttpClient.class));
         HttpServletRequest request = request();
 
@@ -256,6 +267,88 @@ class ProxyHandlerTest {
         Assertions.assertThat(captured.get().getEntity()).isNotNull();
         verify(circuit).recordSuccess(eq(PROVIDER_NAME), anyLong());
         verify(provider).putCachedResult("https://target.example", LookupVerdict.ALLOWED);
+    }
+
+    @Test
+    void halfOpenBreakerAdmitsOnlyThePermittedNumberOfConcurrentUpstreamCalls() throws Exception {
+        CircuitBreakerRegistry registry = halfOpenRegistry();
+        CircuitBreakerService circuit = new CircuitBreakerService(registry);
+        circuit.recordSuccess(PROVIDER_NAME, 1);
+        registry.circuitBreaker(PROVIDER_NAME).transitionToOpenState();
+        registry.circuitBreaker(PROVIDER_NAME).transitionToHalfOpenState();
+
+        Provider provider = baseProvider(mock(Provider.class));
+        when(provider.interpretAll(any(byte[].class), anyString())).thenReturn(LookupVerdict.ALLOWED);
+        CloseableHttpClient client = mock(CloseableHttpClient.class);
+        AtomicInteger upstreamCalls = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            upstreamCalls.incrementAndGet();
+            release.await(10, TimeUnit.SECONDS);
+            BasicClassicHttpResponse response = new BasicClassicHttpResponse(200);
+            response.setEntity(entity("ok"));
+            HttpClientResponseHandler<Object> responseHandler = invocation.getArgument(1);
+            return responseHandler.handleResponse(response);
+        }).when(client).execute(any(ClassicHttpRequest.class), any(HttpClientResponseHandler.class));
+        ProxyHandler handler = handler(provider, mock(MetricsService.class), circuit, client);
+
+        ExecutorService pool = Executors.newFixedThreadPool(5);
+        try {
+            List<Future<ResponseEntity<String>>> calls = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                calls.add(pool.submit(() -> upstream(handler, provider, "target")));
+            }
+
+            // Waits until every call has either reached the upstream or been turned away
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (upstreamCalls.get() + calls.stream().filter(Future::isDone).count() < 5
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+
+            Assertions.assertThat(upstreamCalls.get()).isEqualTo(3);
+            release.countDown();
+
+            long rejected = 0;
+            for (Future<ResponseEntity<String>> call : calls) {
+                if (call.get(10, TimeUnit.SECONDS).getStatusCode().value() == 429) {
+                    rejected++;
+                }
+            }
+            Assertions.assertThat(rejected).isEqualTo(2);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void halfOpenPermitsAreReturnedWhenAnUpstreamCallEndsWithoutAnOutcome() throws Exception {
+        CircuitBreakerRegistry registry = halfOpenRegistry();
+        CircuitBreakerService circuit = new CircuitBreakerService(registry);
+        circuit.recordSuccess(PROVIDER_NAME, 1);
+        registry.circuitBreaker(PROVIDER_NAME).transitionToOpenState();
+        registry.circuitBreaker(PROVIDER_NAME).transitionToHalfOpenState();
+
+        // A 400 says nothing about the provider's health, so it records no outcome; its
+        // permit must still come back or three of them would wedge the breaker half-open.
+        Provider provider = baseProvider(mock(Provider.class));
+        CloseableHttpClient client = mock(CloseableHttpClient.class);
+        respond(client, 400, entity("bad request"), null);
+        ProxyHandler handler = handler(provider, mock(MetricsService.class), circuit, client);
+
+        for (int i = 0; i < 5; i++) {
+            Assertions.assertThat(upstream(handler, provider, "target").getStatusCode().value()).isEqualTo(400);
+        }
+        Assertions.assertThat(registry.circuitBreaker(PROVIDER_NAME).getState())
+                .isEqualTo(CircuitBreaker.State.HALF_OPEN);
+    }
+
+    private static CircuitBreakerRegistry halfOpenRegistry() {
+        return CircuitBreakerRegistry.of(CircuitBreakerConfig.custom()
+                .permittedNumberOfCallsInHalfOpenState(3)
+                .waitDurationInOpenState(Duration.ofMinutes(5))
+                .build());
     }
 
     @Test
@@ -467,7 +560,7 @@ class ProxyHandlerTest {
 
     private static CircuitBreakerService openCircuit() {
         CircuitBreakerService circuit = mock(CircuitBreakerService.class);
-        when(circuit.isOpen(PROVIDER_NAME)).thenReturn(true);
+        when(circuit.isCallRejected(PROVIDER_NAME)).thenReturn(true);
         return circuit;
     }
 

@@ -59,6 +59,7 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -352,15 +353,40 @@ public class ProxyHandler {
      * @return A {@link ResponseEntity} containing {@code {"result": "<value>"}},
      *         or an appropriate error response on failure.
      */
-    @SuppressWarnings("NestedMethodCall")
     private ResponseEntity<String> executeUpstream(@NonNull Provider provider,
                                                    @NonNull String providerName,
                                                    @NonNull String forwardUrl) {
-        // Skip the upstream call if the circuit breaker is open (too many recent failures)
-        if (circuitBreaker.isOpen(providerName)) {
+        // Skip the upstream call if the circuit breaker is open, or half-open with its trial calls taken
+        if (circuitBreaker.isCallRejected(providerName)) {
             return ErrorUtil.RESP_429;
         }
 
+        // Paths that record no outcome (e.g. a 4xx caused by the query) must return the permission
+        AtomicBoolean outcomeRecorded = new AtomicBoolean();
+
+        try {
+            return callUpstream(provider, providerName, forwardUrl, outcomeRecorded);
+        } finally {
+            if (!outcomeRecorded.get()) {
+                circuitBreaker.releasePermission(providerName);
+            }
+        }
+    }
+
+    /**
+     * Performs the upstream call for {@link #executeUpstream} once the circuit breaker has admitted it.
+     *
+     * @param provider The provider configuration.
+     * @param providerName The provider display name for logging.
+     * @param forwardUrl The validated string to look up (host or normalized URL).
+     * @param outcomeRecorded Set once a success or failure has been recorded with the circuit breaker.
+     * @return The response, as described on {@link #executeUpstream}.
+     */
+    @SuppressWarnings("NestedMethodCall")
+    private ResponseEntity<String> callUpstream(@NonNull Provider provider,
+                                                @NonNull String providerName,
+                                                @NonNull String forwardUrl,
+                                                @NonNull AtomicBoolean outcomeRecorded) {
         String requestUrl = provider.buildRequestUrl(forwardUrl);
         ClassicRequestBuilder requestBuilder = ClassicRequestBuilder
                 .create(provider.getMethod().name())
@@ -440,12 +466,14 @@ public class ProxyHandler {
 
                         case 429 -> {
                             circuitBreaker.recordFailure(providerName, durationNanos, new RuntimeException("HTTP 429"));
+                            outcomeRecorded.set(true);
                             yield ErrorUtil.RESP_429;
                         }
 
                         default -> {
                             if (statusCode >= 500) {
                                 circuitBreaker.recordFailure(providerName, durationNanos, new RuntimeException("HTTP " + statusCode));
+                                outcomeRecorded.set(true);
                             }
                             yield ErrorUtil.RESP_502;
                         }
@@ -456,6 +484,7 @@ public class ProxyHandler {
                 if (responseBytes.length == 0) {
                     log.error("[{}] Upstream response was empty", providerName);
                     circuitBreaker.recordFailure(providerName, durationNanos, new IOException("Empty response body"));
+                    outcomeRecorded.set(true);
                     return ErrorUtil.RESP_502;
                 }
 
@@ -469,6 +498,7 @@ public class ProxyHandler {
 
                 // Record success so the circuit breaker counts this call in its sliding window
                 circuitBreaker.recordSuccess(providerName, durationNanos);
+                outcomeRecorded.set(true);
 
                 // Caches the result for future requests
                 if (provider instanceof AbstractProvider ap) {
@@ -480,6 +510,7 @@ public class ProxyHandler {
             long durationNanos = System.nanoTime() - callStart;
             log.error("[{}] Upstream request timed out ({})", providerName, e.getClass().getName());
             circuitBreaker.recordFailure(providerName, durationNanos, e);
+            outcomeRecorded.set(true);
             return ErrorUtil.RESP_504;
         } catch (UnknownHostException e) {
             log.error("[{}] Upstream request blocked by SSRF resolver", providerName, e);
@@ -488,10 +519,12 @@ public class ProxyHandler {
             // Connection refused or reset: the provider host is down, so this must count toward the breaker
             log.error("[{}] Upstream request failed due to socket error ({})", providerName, e.getClass().getName());
             circuitBreaker.recordFailure(providerName, System.nanoTime() - callStart, e);
+            outcomeRecorded.set(true);
             return ErrorUtil.RESP_502;
         } catch (IOException e) {
             log.error("[{}] Upstream request failed due to I/O error ({})", providerName, e.getClass().getName());
             circuitBreaker.recordFailure(providerName, System.nanoTime() - callStart, e);
+            outcomeRecorded.set(true);
             return ErrorUtil.RESP_502;
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             log.error("[{}] Unexpected error during upstream request ({})", providerName, e.getClass().getName(), e);

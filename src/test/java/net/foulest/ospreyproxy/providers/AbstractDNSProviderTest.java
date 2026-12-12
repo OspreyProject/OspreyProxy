@@ -17,6 +17,9 @@
  */
 package net.foulest.ospreyproxy.providers;
 
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import net.foulest.ospreyproxy.result.LookupResult;
 import net.foulest.ospreyproxy.result.LookupVerdict;
 import net.foulest.ospreyproxy.services.CircuitBreakerService;
@@ -44,6 +47,7 @@ import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.net.ConnectException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -284,7 +288,7 @@ class AbstractDNSProviderTest {
 
     @Test
     void lookupAndCacheReturnsRateLimitedWhenCircuitBreakerIsOpen() throws IOException {
-        Mockito.when(circuitBreakerService.isOpen("TestDNS")).thenReturn(true);
+        Mockito.when(circuitBreakerService.isCallRejected("TestDNS")).thenReturn(true);
         TestDnsProvider provider = new TestDnsProvider(circuitBreakerService, DNSFormat.PATH_MESSAGE,
                 mockClientReturning(200, "application/dns-message", new byte[]{0x01}));
 
@@ -293,6 +297,27 @@ class AbstractDNSProviderTest {
         Assertions.assertThat(verdict).isEqualTo(LookupVerdict.RATE_LIMITED);
         Mockito.verify(circuitBreakerService, Mockito.never()).recordFailure(ArgumentMatchers.anyString(), ArgumentMatchers.anyLong(), ArgumentMatchers.any());
         Mockito.verify(circuitBreakerService, Mockito.never()).recordSuccess(ArgumentMatchers.anyString(), ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void halfOpenPermitsAreReturnedWhenALookupEndsWithoutAnOutcome() throws IOException {
+        CircuitBreakerRegistry registry = CircuitBreakerRegistry.of(CircuitBreakerConfig.custom()
+                .permittedNumberOfCallsInHalfOpenState(3)
+                .waitDurationInOpenState(Duration.ofMinutes(5))
+                .build());
+        CircuitBreakerService realBreaker = new CircuitBreakerService(registry);
+        realBreaker.recordSuccess("TestDNS", 1);
+        registry.circuitBreaker("TestDNS").transitionToOpenState();
+        registry.circuitBreaker("TestDNS").transitionToHalfOpenState();
+
+        // A 403 reflects the query, not the resolver's health, so fetchBytes records no outcome
+        TestDnsProvider provider = new TestDnsProvider(realBreaker, DNSFormat.PATH_MESSAGE,
+                mockClientReturning(403, "application/dns-message", new byte[]{0x01}));
+
+        for (int i = 0; i < 5; i++) {
+            Assertions.assertThat(provider.lookupAndCache("example.com")).isEqualTo(LookupVerdict.FAILED);
+        }
+        Assertions.assertThat(registry.circuitBreaker("TestDNS").getState()).isEqualTo(CircuitBreaker.State.HALF_OPEN);
     }
 
     // --- lookup: invalid host triggers DNSUtil validation exception (outer catch) ---
