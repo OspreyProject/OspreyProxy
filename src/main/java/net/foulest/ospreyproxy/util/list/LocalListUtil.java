@@ -418,19 +418,36 @@ public final class LocalListUtil {
         // out of the source's rolling window survive. The HashSet keeps the set de-duplicated.
         // Overwrite mode (default): rebuild the merged set purely from the current per-URL cache,
         // so a domain removed from a source is dropped on the next refresh.
-        Set<String> merged = new HashSet<>();
+        Set<String> current = null;
 
         if (descriptor.isAccumulate()) {
             AtomicReference<ListSnapshot> state = stateMap.get(descriptor);
 
             if (state != null) {
-                ListSnapshot snapshot = Objects.requireNonNull(state.get());
-                Set<String> current = snapshot.domainSet();
-
-                if (current != null) {
-                    merged.addAll(current);
-                }
+                current = Objects.requireNonNull(state.get()).domainSet();
             }
+        } else if (cache.size() == 1) {
+            // One source in overwrite mode: its read-only parsed set (already capped at MAX_DOMAINS while
+            // parsing) is the whole list, so it is published as is instead of copied into a second table
+            applyContent(descriptor, cache.values().iterator().next().domainSet());
+            return;
+        }
+
+        long expected = current == null ? 0 : current.size();
+
+        for (FetchResult result : cache.values()) {
+            expected += result.domainSet().size();
+        }
+
+        // Nothing new for an accumulating list: keep the live snapshot rather than copying it to add nothing
+        if (current != null && containsAll(current, cache.values())) {
+            return;
+        }
+
+        Set<String> merged = HashSet.newHashSet((int) Math.min(expected, MAX_DOMAINS + 1L));
+
+        if (current != null) {
+            merged.addAll(current);
         }
 
         for (FetchResult result : cache.values()) {
@@ -444,6 +461,22 @@ public final class LocalListUtil {
         }
 
         applyContent(descriptor, merged);
+    }
+
+    /**
+     * Checks whether a live set already holds every domain of the given fetch results.
+     *
+     * @param live The currently published set.
+     * @param results The per-source fetch results.
+     * @return {@code true} if no result has a domain missing from {@code live}.
+     */
+    private static boolean containsAll(@NonNull Set<String> live, @NonNull Collection<FetchResult> results) {
+        for (FetchResult result : results) {
+            if (!live.containsAll(result.domainSet())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -649,7 +682,8 @@ public final class LocalListUtil {
             String lastModified = Optional.ofNullable(response.getFirstHeader("Last-Modified"))
                     .map(Header::getValue)
                     .orElse(null);
-            return new FetchResult(domains, etag, lastModified);
+            // Read-only, so a single-source refresh can publish this same set as the live snapshot
+            return new FetchResult(Collections.unmodifiableSet(domains), etag, lastModified);
         });
     }
 

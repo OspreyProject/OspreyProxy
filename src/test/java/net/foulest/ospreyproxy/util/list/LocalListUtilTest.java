@@ -593,6 +593,75 @@ class LocalListUtilTest {
     }
 
     @Test
+    void singleSourceRefreshPublishesTheParsedSetWithoutCopyingIt() {
+        assertThat(Descriptor.OPEN_PHISH.getResolvedUrls()).hasSize(1);
+        String url = Descriptor.OPEN_PHISH.getResolvedUrls().getFirst();
+        putSnapshot(Descriptor.OPEN_PHISH, null);
+        perUrlCache().put(Descriptor.OPEN_PHISH, new HashMap<>());
+        setStaticFinalField("FETCH_CLIENT", responseClient(new ArrayList<>(),
+                List.of(response(200, "text/plain", "a.example\nb.example\n", "etag", null))));
+        nextFetchSlot().set(0L);
+
+        invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.OPEN_PHISH);
+
+        // The live snapshot is the per-URL cache's own set, not a second copy of it, and stays read-only
+        Set<String> published = snapshot(Descriptor.OPEN_PHISH);
+        assertThat(published).containsExactlyInAnyOrder("a.example", "b.example");
+        assertThat(published).isSameAs(perUrlCache().get(Descriptor.OPEN_PHISH).get(url).domainSet());
+        assertThatThrownBy(() -> published.add("c.example")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void multiSourceOverwriteRefreshMergesEverySourceIntoANewSet() {
+        String url = Descriptor.OPEN_PHISH.getResolvedUrls().getFirst();
+        putSnapshot(Descriptor.OPEN_PHISH, null);
+        Map<String, FetchResult> cache = new HashMap<>();
+        // A second cached source stands in for a descriptor with several URLs
+        cache.put("https://feed.test/second", new FetchResult(Set.of("kept.example"), null, null));
+        perUrlCache().put(Descriptor.OPEN_PHISH, cache);
+        setStaticFinalField("FETCH_CLIENT", responseClient(new ArrayList<>(),
+                List.of(response(200, "text/plain", "new.example\n", "etag", null))));
+        nextFetchSlot().set(0L);
+
+        invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.OPEN_PHISH);
+
+        Set<String> published = snapshot(Descriptor.OPEN_PHISH);
+        assertThat(published).containsExactlyInAnyOrder("new.example", "kept.example");
+        assertThat(published).isNotSameAs(cache.get(url).domainSet());
+    }
+
+    @Test
+    void accumulateRefreshKeepsTheSnapshotWhenNothingNewArrivesAndAddsWhatIsNew() {
+        Map<String, String> environment = mutableEnvironment();
+        Map<String, String> caseInsensitiveEnvironment = caseInsensitiveEnvironment();
+        String originalKey = environment.put("AA419_API_KEY", "test-key");
+        String originalCaseInsensitiveKey = caseInsensitiveEnvironment.put("AA419_API_KEY", "test-key");
+
+        try {
+            putSnapshot(Descriptor.AA419, Set.of("stable.example", "other.example"));
+            Set<String> before = snapshot(Descriptor.AA419);
+            perUrlCache().put(Descriptor.AA419, new HashMap<>());
+            setStaticFinalField("FETCH_CLIENT", responseClient(new ArrayList<>(), List.of(
+                    response(200, "application/json", "[{\"Url\":\"stable.example\"}]", null, null),
+                    response(200, "application/json", "[{\"Url\":\"stable.example\"},{\"Url\":\"fresh.example\"}]", null, null)
+            )));
+
+            // Every fetched domain is already live: no copy, and the same snapshot stays published
+            nextFetchSlot().set(0L);
+            invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.AA419);
+            assertThat(snapshot(Descriptor.AA419)).isSameAs(before);
+
+            nextFetchSlot().set(0L);
+            invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.AA419);
+            assertThat(snapshot(Descriptor.AA419))
+                    .containsExactlyInAnyOrder("stable.example", "other.example", "fresh.example");
+        } finally {
+            restoreEnvironmentValue(environment, "AA419_API_KEY", originalKey);
+            restoreEnvironmentValue(caseInsensitiveEnvironment, "AA419_API_KEY", originalCaseInsensitiveKey);
+        }
+    }
+
+    @Test
     void fetchAndUpdateKeepsTheCurrentSnapshotWhenTheMergedLimitIsExceeded() {
         Map<String, String> environment = mutableEnvironment();
         Map<String, String> caseInsensitiveEnvironment = caseInsensitiveEnvironment();
