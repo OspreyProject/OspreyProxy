@@ -119,6 +119,38 @@ class LocalListUtilTest {
     }
 
     @Test
+    void lookupWalksOnlyParentPathsAsDeepAsTheDeepestEntry() {
+        putSnapshot(Descriptor.OPEN_PHISH, Set.of("host.test/a/b", "other.test"));
+
+        // 200,000 segments: hashing every parent path would move ~40 billion chars
+        String deep = "/x".repeat(200_000);
+        long start = System.nanoTime();
+
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://host.test" + deep))
+                .isEqualTo(LookupResult.ALLOWED);
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://host.test/a/b" + deep))
+                .isEqualTo(LookupResult.PHISHING);
+        assertThat(System.nanoTime() - start).isLessThan(TimeUnit.SECONDS.toNanos(2));
+
+        // Entries at the deepest level still match exactly and as parents; shallower prefixes do not
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://host.test/a/b"))
+                .isEqualTo(LookupResult.PHISHING);
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://host.test/a/b/c"))
+                .isEqualTo(LookupResult.PHISHING);
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://host.test/a"))
+                .isEqualTo(LookupResult.ALLOWED);
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://host.test/a/c/b"))
+                .isEqualTo(LookupResult.ALLOWED);
+    }
+
+    @Test
+    void snapshotsRecordTheirDeepestEntry() {
+        assertThat(ListSnapshot.EMPTY.maxPathSlashes()).isZero();
+        assertThat(new ListSnapshot(Set.of("a.test")).maxPathSlashes()).isZero();
+        assertThat(new ListSnapshot(Set.of("a.test", "b.test/x/y", "c.test/z")).maxPathSlashes()).isEqualTo(2);
+    }
+
+    @Test
     void lookupDoesNotTreatPublicSuffixesAsAncestors() {
         putSnapshot(Descriptor.RED_FLAG_DOMAINS, Set.of("com", "co.uk"));
 
@@ -224,10 +256,10 @@ class LocalListUtilTest {
                 Set.of("example.co.uk"), "a.example.co.uk")).isEqualTo(true);
         assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
                 Set.of("co.uk"), "a.example.co.uk")).isEqualTo(false);
-        assertThat(invoke("isUrlInSet", new Class<?>[]{Collection.class, String.class},
-                Set.of("example.com/a"), "https://www.example.com/a/b/")).isEqualTo(true);
-        assertThat(invoke("isUrlInSet", new Class<?>[]{Collection.class, String.class},
-                Set.of("example.com/a"), "example.com\\a")).isEqualTo(false);
+        assertThat(invoke("isUrlInSet", new Class<?>[]{Collection.class, String.class, int.class},
+                Set.of("example.com/a"), "https://www.example.com/a/b/", 1)).isEqualTo(true);
+        assertThat(invoke("isUrlInSet", new Class<?>[]{Collection.class, String.class, int.class},
+                Set.of("example.com/a"), "example.com\\a", 1)).isEqualTo(false);
     }
 
     @Test
@@ -493,8 +525,8 @@ class LocalListUtilTest {
         assertThat(invoke("looksLikeHostsFileAddress", new Class<?>[]{String.class}, ".0.0.1")).isEqualTo(false);
         assertThat(invoke("looksLikeHostsFileAddress", new Class<?>[]{String.class}, "1000.0.0.1")).isEqualTo(false);
         assertThat(invoke("looksLikeHostsFileAddress", new Class<?>[]{String.class}, "1.a.0.1")).isEqualTo(false);
-        assertThat(invoke("isUrlInSet", new Class<?>[]{Collection.class, String.class},
-                Set.of("example.com/a"), "example.com/a")).isEqualTo(true);
+        assertThat(invoke("isUrlInSet", new Class<?>[]{Collection.class, String.class, int.class},
+                Set.of("example.com/a"), "example.com/a", 1)).isEqualTo(true);
 
         Collection<String> fullSet = fullDomainSet();
         assertReflectionCause(IllegalStateException.class, () -> invoke(

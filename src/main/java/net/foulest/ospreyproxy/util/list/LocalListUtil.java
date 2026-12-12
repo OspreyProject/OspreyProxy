@@ -286,7 +286,7 @@ public final class LocalListUtil {
                 if (domainSet.contains(host + path + retained)) {
                     return descriptor.getResultType();
                 }
-            } else if (isUrlInSet(domainSet, host + path)) {
+            } else if (isUrlInSet(domainSet, host + path, snapshot.maxPathSlashes())) {
                 return descriptor.getResultType();
             }
         }
@@ -338,32 +338,33 @@ public final class LocalListUtil {
      *
      * @param urlSet The set of normalized URL paths to check against.
      * @param urlPath The scheme-stripped, normalized URL path to check (e.g. {@code "host/path"}).
+     * @param maxSlashes The most {@code '/'} characters any entry in the set has.
      * @return {@code true} if the URL path or any parent path is in the set.
      */
-    private static boolean isUrlInSet(@NonNull Collection<String> urlSet, @NonNull String urlPath) {
+    private static boolean isUrlInSet(@NonNull Collection<String> urlSet, @NonNull String urlPath, int maxSlashes) {
         String normalized = normalizeUrlForLookup(urlPath);
 
         if (normalized == null) {
             return false;
         }
 
-        if (urlSet.contains(normalized)) {
-            return true;
-        }
+        // Check parent paths from the shortest down, stopping once a prefix has more slashes than any
+        // entry: no entry can equal it, and copying every deeper prefix would cost quadratic time
+        int slashes = 0;
 
-        // Check progressively shorter paths by removing trailing path segments
-        int lastSlash = normalized.lastIndexOf('/');
+        for (int i = normalized.indexOf('/'); i >= 0; i = normalized.indexOf('/', i + 1)) {
+            if (slashes > maxSlashes) {
+                return false;
+            }
 
-        while (lastSlash > 0) {
-            String parentPath = normalized.substring(0, lastSlash);
-
-            if (urlSet.contains(parentPath)) {
+            // A leading slash gives an empty prefix, which no normalized entry equals
+            if (urlSet.contains(normalized.substring(0, i))) {
                 return true;
             }
 
-            lastSlash = parentPath.lastIndexOf('/');
+            slashes++;
         }
-        return false;
+        return slashes <= maxSlashes && urlSet.contains(normalized);
     }
 
     /**

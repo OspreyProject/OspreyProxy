@@ -29,8 +29,42 @@ import java.util.Set;
  * is no single ETag that meaningfully describes the merged snapshot.
  *
  * @param domainSet The set of domains in the snapshot, or null if not yet loaded.
+ * @param maxPathSlashes The most {@code '/'} characters in any one entry, so a lookup never checks a
+ *                       parent path deeper than anything the set can contain.
  */
-record ListSnapshot(@Nullable Set<String> domainSet) {
+record ListSnapshot(@Nullable Set<String> domainSet, int maxPathSlashes) {
 
     static final ListSnapshot EMPTY = new ListSnapshot(null);
+
+    /**
+     * @param domainSet The set of domains in the snapshot, or null if not yet loaded.
+     */
+    ListSnapshot(@Nullable Set<String> domainSet) {
+        this(domainSet, maxSlashes(domainSet));
+    }
+
+    /**
+     * Counts the most {@code '/'} characters in any entry of the set.
+     *
+     * @param domainSet The set to scan, or null.
+     * @return The highest slash count, or zero for a null or slash-free set.
+     */
+    private static int maxSlashes(@Nullable Set<String> domainSet) {
+        int max = 0;
+
+        if (domainSet != null) {
+            for (String entry : domainSet) {
+                int slashes = 0;
+
+                for (int i = 0; i < entry.length(); i++) {
+                    if (entry.charAt(i) == '/') {
+                        slashes++;
+                    }
+                }
+
+                max = Math.max(max, slashes);
+            }
+        }
+        return max;
+    }
 }
