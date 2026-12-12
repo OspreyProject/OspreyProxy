@@ -60,12 +60,33 @@ class CheckHandlerTest {
         Assertions.assertThat(CheckHandler.prepare("http://exa mple.com")).isNull();
         Assertions.assertThat(CheckHandler.prepare("http:")).isNull();
         Assertions.assertThat(CheckHandler.prepare("https://localhost")).isNull();
-        Assertions.assertThat(CheckHandler.prepare("x".repeat(8193))).isNull();
         Assertions.assertThat(CheckHandler.prepare("https://example.com.")).isNotNull();
         Assertions.assertThat(CheckHandler.prepare("https://example.com/")).isNotNull();
-        CheckHandler.prepare("https://[2001:db8::1]");
-        Assertions.assertThat(CheckHandler.prepare("https://[::ffff:8.8.8.8]")).isNotNull();
-        CheckHandler.prepare("https://" + "a".repeat(250) + ".com");
+
+        PreparedUrl documentation = CheckHandler.prepare("https://[2001:db8::1]");
+        Assertions.assertThat(documentation).isNotNull();
+        Assertions.assertThat(documentation.host()).isEqualTo("2001:db8::1");
+        Assertions.assertThat(documentation.canonicalUrl()).isEqualTo("https://[2001:db8::1]");
+
+        PreparedUrl mapped = CheckHandler.prepare("https://[::ffff:8.8.8.8]");
+        Assertions.assertThat(mapped).isNotNull();
+        Assertions.assertThat(mapped.host()).isEqualTo("::ffff:8.8.8.8");
+        Assertions.assertThat(mapped.canonicalUrl()).isEqualTo("https://[::ffff:8.8.8.8]");
+    }
+
+    @Test
+    void prepareCapsTheInputAndHostLengthsOnOtherwiseValidUrls() {
+        // Each over-limit input is valid apart from its length, so only the cap can reject it
+        String inputAtLimit = "example.com/" + "a".repeat(8192 - "example.com/".length());
+        Assertions.assertThat(CheckHandler.prepare(inputAtLimit)).isNotNull();
+        Assertions.assertThat(CheckHandler.prepare(inputAtLimit + "a")).isNull();
+
+        // Three 63-character labels keep every label under the DNS limit while the host reaches 253 characters
+        String labels = ("a".repeat(63) + ".").repeat(3);
+        String hostAtLimit = labels + "a".repeat(57) + ".com";
+        Assertions.assertThat(hostAtLimit).hasSize(253);
+        Assertions.assertThat(CheckHandler.prepare("https://" + hostAtLimit)).isNotNull();
+        Assertions.assertThat(CheckHandler.prepare("https://" + labels + "a".repeat(58) + ".com")).isNull();
     }
 
     @Test
