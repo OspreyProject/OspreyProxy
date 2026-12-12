@@ -233,8 +233,8 @@ class ProxyHandlerTest {
             Assertions.assertThat(proxy(dnsHandler, request, dns, "tenant").getStatusCode().value()).isEqualTo(200);
 
             Provider listProvider = baseProvider(mock(Provider.class));
-            lists.when(() -> LocalListUtil.findByEndpointName(ENDPOINT)).thenReturn(Descriptor.ACOMICS);
-            lists.when(() -> LocalListUtil.lookup(Descriptor.ACOMICS, URI_VALUE.toString()))
+            lists.when(() -> LocalListUtil.findByEndpointName(ENDPOINT)).thenReturn(Descriptor.RED_FLAG_DOMAINS);
+            lists.when(() -> LocalListUtil.lookup(Descriptor.RED_FLAG_DOMAINS, URI_VALUE.toString()))
                     .thenReturn(LookupResult.MALICIOUS, LookupResult.PHISHING, LookupResult.ALLOWED);
             ProxyHandler listHandler = handler(listProvider, mock(MetricsService.class), mock(CircuitBreakerService.class),
                     mock(CloseableHttpClient.class));
@@ -456,8 +456,8 @@ class ProxyHandlerTest {
 
         Provider listProvider = baseProvider(mock(Provider.class));
         try (MockedStatic<LocalListUtil> lists = mockStatic(LocalListUtil.class)) {
-            lists.when(() -> LocalListUtil.findByEndpointName(ENDPOINT)).thenReturn(Descriptor.ACOMICS);
-            lists.when(() -> LocalListUtil.lookup(Descriptor.ACOMICS, URI_VALUE.toString())).thenReturn(LookupResult.MALICIOUS);
+            lists.when(() -> LocalListUtil.findByEndpointName(ENDPOINT)).thenReturn(Descriptor.RED_FLAG_DOMAINS);
+            lists.when(() -> LocalListUtil.lookup(Descriptor.RED_FLAG_DOMAINS, URI_VALUE.toString())).thenReturn(LookupResult.MALICIOUS);
             ProxyHandler listHandler = handler(listProvider, mock(MetricsService.class), mock(CircuitBreakerService.class),
                     mock(CloseableHttpClient.class));
             Assertions.assertThat(listHandler.resolveForCheck(listProvider, prepared).primary()).isEqualTo(LookupResult.MALICIOUS);

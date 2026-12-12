@@ -5,7 +5,6 @@
 package net.foulest.ospreyproxy.util.list;
 
 import net.foulest.ospreyproxy.result.LookupResult;
-import net.foulest.ospreyproxy.util.NetworkUtil;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.ClassicHttpResponse;
@@ -15,8 +14,6 @@ import org.apache.hc.core5.http.io.HttpClientResponseHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.mockito.MockedStatic;
 import sun.misc.Unsafe;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -27,11 +24,7 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -45,15 +38,8 @@ import static org.mockito.Mockito.*;
 
 class LocalListUtilTest {
 
-    @TempDir
-    Path temporaryDirectory;
-
     private Map<Descriptor, AtomicReference<ListSnapshot>> savedStateMap;
     private Map<Descriptor, Map<String, FetchResult>> savedPerUrlCache;
-    private Path savedSubmissionsDir;
-    private int savedMaxEntryChars;
-    private long savedMaxFileBytes;
-    private Set<String> savedProtectedHosts;
     private long savedNextFetchSlot;
     private CloseableHttpClient savedFetchClient;
 
@@ -61,19 +47,11 @@ class LocalListUtilTest {
     void isolateStaticState() throws Exception {
         savedStateMap = new EnumMap<>(stateMap());
         savedPerUrlCache = new EnumMap<>(perUrlCache());
-        savedSubmissionsDir = staticField("submissionsDir", Path.class);
-        savedMaxEntryChars = staticField("maxSubmissionEntryChars", Integer.class);
-        savedMaxFileBytes = staticField("maxSubmissionFileBytes", Long.class);
-        savedProtectedHosts = staticField("protectedHosts", Set.class);
         savedNextFetchSlot = nextFetchSlot().get();
         savedFetchClient = staticField("FETCH_CLIENT", CloseableHttpClient.class);
 
         stateMap().clear();
         perUrlCache().clear();
-        setStaticField("submissionsDir", temporaryDirectory);
-        setStaticField("maxSubmissionEntryChars", 128);
-        setStaticField("maxSubmissionFileBytes", 16_384L);
-        setStaticField("protectedHosts", Set.of());
     }
 
     @AfterEach
@@ -82,10 +60,6 @@ class LocalListUtilTest {
         stateMap().putAll(savedStateMap);
         perUrlCache().clear();
         perUrlCache().putAll(savedPerUrlCache);
-        setStaticField("submissionsDir", savedSubmissionsDir);
-        setStaticField("maxSubmissionEntryChars", savedMaxEntryChars);
-        setStaticField("maxSubmissionFileBytes", savedMaxFileBytes);
-        setStaticField("protectedHosts", savedProtectedHosts);
         nextFetchSlot().set(savedNextFetchSlot);
         setStaticFinalField("FETCH_CLIENT", savedFetchClient);
         Thread.interrupted();
@@ -132,130 +106,12 @@ class LocalListUtilTest {
 
     @Test
     void lookupDoesNotTreatPublicSuffixesAsAncestors() {
-        putSnapshot(Descriptor.URLHAUS, Set.of("com", "co.uk"));
+        putSnapshot(Descriptor.RED_FLAG_DOMAINS, Set.of("com", "co.uk"));
 
-        assertThat(LocalListUtil.lookup(Descriptor.URLHAUS, "https://safe.example.com"))
+        assertThat(LocalListUtil.lookup(Descriptor.RED_FLAG_DOMAINS, "https://safe.example.com"))
                 .isEqualTo(LookupResult.ALLOWED);
-        assertThat(LocalListUtil.lookup(Descriptor.URLHAUS, "https://safe.example.co.uk"))
+        assertThat(LocalListUtil.lookup(Descriptor.RED_FLAG_DOMAINS, "https://safe.example.co.uk"))
                 .isEqualTo(LookupResult.ALLOWED);
-    }
-
-    @Test
-    void submitRejectsWrongOrUninitializedDescriptors() {
-        assertThatIllegalArgumentException()
-                .isThrownBy(() -> LocalListUtil.submit(Descriptor.OPEN_PHISH, List.of("bad.example"), "abc"))
-                .withMessage("Not a submission feed: openphish");
-        assertThatIllegalStateException()
-                .isThrownBy(() -> LocalListUtil.submit(Descriptor.ACOMICS, List.of("bad.example"), "abc"))
-                .withMessage("No state slot exists for descriptor");
-    }
-
-    @Test
-    void submitNormalizesPersistsDeduplicatesAndRejectsUnsafeEntries() throws IOException {
-        putSnapshot(Descriptor.ACOMICS, null);
-        setStaticField("protectedHosts", Set.of("protected.com"));
-
-        try (MockedStatic<NetworkUtil> network = mockStatic(NetworkUtil.class)) {
-            network.when(() -> NetworkUtil.isPrivateHost(anyString()))
-                    .thenReturn(false);
-
-            Map<String, Integer> counts = LocalListUtil.submit(Descriptor.ACOMICS, Arrays.asList(
-                    "https://evil.com/path",
-                    "https://evil.com/path",
-                    "protected.com",
-                    "localhost.local",
-                    null,
-                    "bad entry"
-            ), "a:b-c 12");
-
-            assertThat(counts).containsEntry("accepted", 1).containsEntry("duplicates", 1).containsEntry("rejected", 4);
-            assertThat(snapshot(Descriptor.ACOMICS)).containsExactly("evil.com/path");
-            String persisted = Files.readString(temporaryDirectory.resolve("acomics.txt"));
-            assertThat(persisted).contains("source=abc12").contains("evil.com/path\n");
-
-            Map<String, Integer> replay = LocalListUtil.submit(
-                    Descriptor.ACOMICS, List.of("https://evil.com/path"), "ignored");
-            assertThat(replay).containsEntry("accepted", 0).containsEntry("duplicates", 1).containsEntry("rejected", 0);
-        }
-    }
-
-    @Test
-    void submitEnforcesEntryAndFileCapsAndRepairsHandEditedLineBoundary() throws IOException {
-        putSnapshot(Descriptor.ACOMICS, Set.of());
-        setStaticField("maxSubmissionEntryChars", 8);
-        assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("verylong.example.com"), "a"))
-                .containsEntry("rejected", 1);
-
-        setStaticField("maxSubmissionEntryChars", 128);
-        setStaticField("maxSubmissionFileBytes", 1L);
-        assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("evil.com"), "a"))
-                .containsEntry("rejected", 1);
-
-        setStaticField("maxSubmissionFileBytes", 16_384L);
-        Path file = temporaryDirectory.resolve("acomics.txt");
-        Files.writeString(file, "existing.com", StandardCharsets.UTF_8);
-        assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("evil.com"), "a"))
-                .containsEntry("accepted", 1);
-        // The unterminated tail is dropped, as the loader would ignore it, rather than promoted to an entry
-        assertThat(Files.readString(file)).startsWith("# ").doesNotContain("existing.com").contains("evil.com\n");
-
-        putSnapshot(Descriptor.ACOMICS, fullDomainSet());
-        assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("new.example"), "a"))
-                .containsEntry("rejected", 1);
-    }
-
-    @Test
-    void rollbackSubmissionAppendTruncatesATornWriteBackToTheOriginalSize() throws Exception {
-        Path file = temporaryDirectory.resolve("torn.txt");
-        Files.writeString(file, "kept.example\npaypal.co", StandardCharsets.UTF_8);
-
-        invoke("rollbackSubmissionAppend", new Class<?>[]{Path.class, long.class, Exception.class},
-                file, 13L, new IOException("disk full"));
-
-        assertThat(Files.readString(file)).isEqualTo("kept.example\n");
-    }
-
-    @Test
-    void submitKeepsCompleteLinesAndDropsOnlyTheTornTail() throws IOException {
-        putSnapshot(Descriptor.ACOMICS, Set.of());
-        Path file = temporaryDirectory.resolve("acomics.txt");
-        Files.writeString(file, "kept.example.com\nsecond.example.com\npaypal.com", StandardCharsets.UTF_8);
-
-        assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("evil.com"), "a"))
-                .containsEntry("accepted", 1);
-
-        String persisted = Files.readString(file);
-        assertThat(persisted).startsWith("kept.example.com\nsecond.example.com\n# ").contains("evil.com\n");
-        assertThat(persisted.lines().filter(line -> "paypal.com".equals(line))).isEmpty();
-    }
-
-    @Test
-    void submitDropsAFileThatIsEntirelyOneTornLine() throws IOException {
-        putSnapshot(Descriptor.ACOMICS, Set.of());
-        Path file = temporaryDirectory.resolve("acomics.txt");
-        Files.writeString(file, "paypal.com", StandardCharsets.UTF_8);
-
-        assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("evil.com"), "a"))
-                .containsEntry("accepted", 1);
-        assertThat(Files.readString(file)).startsWith("# ").doesNotContain("paypal.com");
-    }
-
-    @Test
-    void persistedPathSubmissionsSurviveARestart() throws Exception {
-        putSnapshot(Descriptor.ACOMICS, Set.of());
-
-        try (MockedStatic<NetworkUtil> network = mockStatic(NetworkUtil.class)) {
-            network.when(() -> NetworkUtil.isPrivateHost(anyString())).thenReturn(false);
-
-            assertThat(LocalListUtil.submit(Descriptor.ACOMICS,
-                    List.of("https://evil.com/phish/kit", "https://other.example.com"), "a"))
-                    .containsEntry("accepted", 2);
-
-            putSnapshot(Descriptor.ACOMICS, null);
-            invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-
-            assertThat(snapshot(Descriptor.ACOMICS)).containsExactlyInAnyOrder("evil.com/phish/kit", "other.example.com");
-        }
     }
 
     @Test
@@ -265,35 +121,6 @@ class LocalListUtilTest {
         assertThat(invoke("normalizeUrlEntry", new Class<?>[]{String.class}, "http://evil.example.com/%zz"))
                 .isNotNull();
         assertThat(invoke("normalizeUrlEntry", new Class<?>[]{String.class}, "http://exa mple.com/\u0000")).isNull();
-    }
-
-    @Test
-    void persistedSubmissionLoaderHandlesMissingTruncatedAndProtectedEntries() throws Exception {
-        putSnapshot(Descriptor.ACOMICS, null);
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-        assertThat(snapshot(Descriptor.ACOMICS)).isEmpty();
-
-        setStaticField("protectedHosts", Set.of("protected.com"));
-        Files.writeString(temporaryDirectory.resolve("acomics.txt"),
-                "good.example.com\nprotected.com\nunfinished.example.com", StandardCharsets.UTF_8);
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-
-        assertThat(snapshot(Descriptor.ACOMICS)).containsExactly("good.example.com");
-    }
-
-    @Test
-    void persistedSubmissionLoaderRefusesAnOversizedFileWithoutReadingIt() throws Exception {
-        putSnapshot(Descriptor.ACOMICS, null);
-        Path file = temporaryDirectory.resolve("acomics.txt");
-
-        try (var channel = Files.newByteChannel(file, StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE)) {
-            channel.position(16L * 1024L * 1024L);
-            channel.write(ByteBuffer.wrap(new byte[]{'\n'}));
-        }
-
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-        assertThat(snapshot(Descriptor.ACOMICS)).isEmpty();
     }
 
     @Test
@@ -390,32 +217,6 @@ class LocalListUtilTest {
     }
 
     @Test
-    void submissionValidationRejectsMalformedPrivateAndProtectedCandidates() throws Exception {
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "example.com/a?x=1", 11))
-                .isEqualTo(true);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "-bad.com", -1))
-                .isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "bad-.com", -1))
-                .isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "bad_.com", -1))
-                .isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "good.com/bad space", 8))
-                .isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "", -1))
-                .isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class},
-                "a".repeat(64) + ".example", -1)).isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "bad$.example", -1))
-                .isEqualTo(false);
-        assertThat(invoke("isAcceptableSubmission", new Class<?>[]{String.class}, "example.com")).isEqualTo(true);
-        assertThat(invoke("isAcceptableSubmission", new Class<?>[]{String.class}, "127.0.0.1")).isEqualTo(false);
-
-        setStaticField("protectedHosts", Set.of("example.com"));
-        assertThat(invoke("isAcceptableSubmission", new Class<?>[]{String.class}, "sub.example.com/a"))
-                .isEqualTo(false);
-    }
-
-    @Test
     void cappedStreamCountsSingleAndBulkReadsAndRejectsOversizeInput() throws Exception {
         InputStream capped = (InputStream) invoke("cappedInputStream", new Class<?>[]{InputStream.class}, stream("abc"));
         assertThat(capped.read()).isEqualTo('a');
@@ -498,25 +299,9 @@ class LocalListUtilTest {
     }
 
     @Test
-    void constructorClampsLimitsAndNormalizesProtectedHosts() {
-        new LocalListUtil(" ", 0, Long.MAX_VALUE, " .WWW.Protected.com., com, host.test ");
-
-        assertThat(staticField("submissionsDir", Path.class)).isEqualTo(temporaryDirectory);
-        assertThat(staticField("maxSubmissionEntryChars", Integer.class)).isEqualTo(1);
-        assertThat(staticField("maxSubmissionFileBytes", Long.class)).isEqualTo(16L * 1024L * 1024L);
-        assertThat(staticField("protectedHosts", Set.class)).containsExactlyInAnyOrder("protected.com", "host.test");
-
-        new LocalListUtil(temporaryDirectory.resolve("configured").toString(), 20_000, 0L, "");
-
-        assertThat(staticField("submissionsDir", Path.class)).isEqualTo(temporaryDirectory.resolve("configured"));
-        assertThat(staticField("maxSubmissionEntryChars", Integer.class)).isEqualTo(10_248);
-        assertThat(staticField("maxSubmissionFileBytes", Long.class)).isEqualTo(1L);
-    }
-
-    @Test
-    void initCreatesAllStateSlotsAndLoadsSubmissionFeeds() throws Exception {
+    void initCreatesAllStateSlotsAndSchedulesFetchedFeeds() throws Exception {
         setStaticFinalField("FETCH_CLIENT", mock(CloseableHttpClient.class));
-        LocalListUtil util = new LocalListUtil(temporaryDirectory.toString(), 128, 16_384L, "");
+        LocalListUtil util = new LocalListUtil();
 
         // The real scheduler would run the refresh task on a background thread at an unpredictable
         // moment, so swap in one that hands the task back for the test to run deterministically.
@@ -542,7 +327,6 @@ class LocalListUtilTest {
 
             assertThat(stateMap()).hasSize(Descriptor.values().length);
             assertThat(perUrlCache()).hasSize(Descriptor.values().length);
-            assertThat(snapshot(Descriptor.ACOMICS)).isEmpty();
             assertThat(scheduled).isNotEmpty();
 
             // Dropping the cache slots makes the scheduled refresh bail out immediately instead of
@@ -701,52 +485,6 @@ class LocalListUtilTest {
         Collection<String> fullSet = fullDomainSet();
         assertReflectionCause(IllegalStateException.class, () -> invoke(
                 "addNormalizedEntry", new Class<?>[]{String.class, Collection.class}, "example.com", fullSet));
-    }
-
-    @Test
-    void submissionProcessingCoversEmptyFilesAndValidationBoundaries() throws Exception {
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-
-        putSnapshot(Descriptor.ACOMICS, null);
-        Path file = temporaryDirectory.resolve("acomics.txt");
-        Files.writeString(file, "");
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-        assertThat(snapshot(Descriptor.ACOMICS)).isEmpty();
-
-        Files.writeString(file, "truncated.example.com");
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-        assertThat(snapshot(Descriptor.ACOMICS)).isEmpty();
-
-        Files.writeString(file, "good.example.com\n");
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-        assertThat(snapshot(Descriptor.ACOMICS)).containsExactly("good.example.com");
-
-        assertThat(invoke("isAcceptableSubmission", new Class<?>[]{String.class}, "bad_.example")).isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "a".repeat(254), -1))
-                .isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "good..example", -1))
-                .isEqualTo(false);
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class}, "bad{.example", -1))
-                .isEqualTo(false);
-        String validPath = "a1-b.example/a1%~";
-        assertThat(invoke("isWellFormedSubmission", new Class<?>[]{String.class, int.class},
-                validPath, validPath.indexOf('/'))).isEqualTo(true);
-        assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
-                Set.of(), "localhost")).isEqualTo(false);
-
-        try (MockedStatic<NetworkUtil> network = mockStatic(NetworkUtil.class)) {
-            network.when(() -> NetworkUtil.isPrivateHost(anyString()))
-                    .thenReturn(false);
-            putSnapshot(Descriptor.ACOMICS, Set.of());
-            Files.writeString(file, "");
-            assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("first.example.com"), "source"))
-                    .containsEntry("accepted", 1);
-            assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("second.example.com"), "source"))
-                    .containsEntry("accepted", 1);
-            putSnapshot(Descriptor.ACOMICS, fullDomainSet());
-            assertThat(LocalListUtil.submit(Descriptor.ACOMICS, List.of("limit.example.com"), "source"))
-                    .containsEntry("rejected", 1);
-        }
     }
 
     @Test
@@ -910,21 +648,9 @@ class LocalListUtilTest {
         doThrow(new IOException("already closed")).when(client).close();
         setStaticFinalField("FETCH_CLIENT", client);
 
-        new LocalListUtil(" ", 0, 0L, " ").destroy();
+        new LocalListUtil().destroy();
 
         verify(client).close();
-    }
-
-    @Test
-    void persistedSubmissionLoaderSurvivesAFileThePlainTextParserRejects() throws Exception {
-        putSnapshot(Descriptor.ACOMICS, null);
-        Files.writeString(temporaryDirectory.resolve("acomics.txt"), "a".repeat(10_249) + '\n',
-                StandardCharsets.UTF_8);
-
-        invoke("loadSubmissionFeed", new Class<?>[]{Descriptor.class}, Descriptor.ACOMICS);
-
-        // The parse failure is contained; the feed is published empty rather than left uninitialized.
-        assertThat(snapshot(Descriptor.ACOMICS)).isEmpty();
     }
 
     @Test
@@ -935,6 +661,8 @@ class LocalListUtilTest {
                 Set.of("example.com"), "a..example.com")).isEqualTo(true);
         assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
                 Set.of("other.example"), "a..example.com")).isEqualTo(false);
+        assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
+                Set.of(), "localhost")).isEqualTo(false);
     }
 
     @Test

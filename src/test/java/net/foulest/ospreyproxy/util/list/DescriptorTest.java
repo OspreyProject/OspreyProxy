@@ -21,8 +21,8 @@ class DescriptorTest {
         assertThat(Descriptor.values())
                 .extracting(Descriptor::getEndpointName)
                 .containsExactlyInAnyOrder(
-                        "aa419", "acomics", "openphish", "phishunt-io", "red-flag-domains",
-                        "sinking-yachts", "threatfox", "urlhaus", "validin"
+                        "aa419", "openphish", "phishunt-io", "red-flag-domains",
+                        "sinking-yachts", "validin"
                 );
         assertThat(Descriptor.AA419.getFormat()).isEqualTo(Format.JSON);
         assertThat(Descriptor.AA419.getShortName()).isEqualTo("AA419");
@@ -36,19 +36,7 @@ class DescriptorTest {
         assertThat(Descriptor.OPEN_PHISH.getFormat()).isEqualTo(Format.TEXT);
         assertThat(Descriptor.OPEN_PHISH.isGithubApi()).isTrue();
         assertThat(Descriptor.OPEN_PHISH.isAccumulate()).isFalse();
-        assertThat(Descriptor.THREATFOX.getApiKeyEnvVar()).isEqualTo("THREATFOX_API_KEY");
-    }
-
-    @Test
-    void submissionFeedHasNoRemoteSourceAndAccumulates() {
-        assertThat(Descriptor.ACOMICS.isSubmissionFeed()).isTrue();
-        assertThat(Descriptor.ACOMICS.getUrls()).isEmpty();
-        assertThat(Descriptor.ACOMICS.getResolvedUrls()).isEmpty();
-        assertThat(Descriptor.ACOMICS.getFormat()).isEqualTo(Format.TEXT);
-        assertThat(Descriptor.ACOMICS.getRefreshIntervalSeconds()).isZero();
-        assertThat(Descriptor.ACOMICS.isAccumulate()).isTrue();
-        assertThat(Descriptor.ACOMICS.getApiKeyEnvVar()).isNull();
-        assertThat(Descriptor.ACOMICS.isGithubApi()).isFalse();
+        assertThat(Descriptor.AA419.getApiKeyEnvVar()).isEqualTo("AA419_API_KEY");
     }
 
     @Test
@@ -60,7 +48,6 @@ class DescriptorTest {
 
         assertThat(Descriptor.PHISHUNT_IO.getResolvedUrls())
                 .containsExactly("https://phishunt.io/feed.txt");
-        assertThat(Descriptor.PHISHUNT_IO.isSubmissionFeed()).isFalse();
     }
 
     @Test
@@ -68,10 +55,10 @@ class DescriptorTest {
         assertThat(Descriptor.PHISHUNT_IO.redactUrl("https://phishunt.io/feed.txt"))
                 .isEqualTo("https://phishunt.io/feed.txt");
 
-        String key = System.getenv("THREATFOX_API_KEY");
+        String key = System.getenv("AA419_API_KEY");
 
         if (key != null && !key.isBlank()) {
-            assertThat(Descriptor.THREATFOX.redactUrl("https://x.test/" + key + "/hostfile.txt"))
+            assertThat(Descriptor.AA419.redactUrl("https://x.test/" + key + "/hostfile.txt"))
                     .doesNotContain(key).contains("***");
         }
     }
@@ -80,8 +67,6 @@ class DescriptorTest {
     void keyDependentDescriptorsReflectTheActualProcessEnvironment() {
         assertThat(Descriptor.AA419.getResolvedUrls())
                 .isEqualTo(expectedResolvedUrls(Descriptor.AA419));
-        assertThat(Descriptor.THREATFOX.getResolvedUrls())
-                .isEqualTo(expectedResolvedUrls(Descriptor.THREATFOX));
         assertThat(Descriptor.AA419.getAuthHeaderValue())
                 .isEqualTo(expectedHeaderValue(Descriptor.AA419));
     }
@@ -93,19 +78,14 @@ class DescriptorTest {
                 .findFirst()
                 .orElseThrow();
         String originalAa419KeyVariable = instanceField(Descriptor.AA419, "apiKeyEnvVar");
-        String originalThreatfoxKeyVariable = instanceField(Descriptor.THREATFOX, "apiKeyEnvVar");
 
         try {
             setInstanceField(Descriptor.AA419, "apiKeyEnvVar", environment.getKey());
-            setInstanceField(Descriptor.THREATFOX, "apiKeyEnvVar", environment.getKey());
 
             assertThat(Descriptor.AA419.getAuthHeaderValue()).isEqualTo(environment.getValue());
-            assertThat(Descriptor.THREATFOX.getResolvedUrls())
-                    .containsExactly("https://threatfox-api.abuse.ch/v2/files/exports/"
-                            + environment.getValue() + "/hostfile.txt");
+            assertThat(Descriptor.AA419.getResolvedUrls()).isEqualTo(Descriptor.AA419.getUrls());
         } finally {
             setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
-            setInstanceField(Descriptor.THREATFOX, "apiKeyEnvVar", originalThreatfoxKeyVariable);
         }
     }
 
@@ -115,20 +95,19 @@ class DescriptorTest {
                 .filter(entry -> entry.getValue().length() > 3)
                 .findFirst()
                 .orElseThrow();
-        String originalThreatfoxKeyVariable = instanceField(Descriptor.THREATFOX, "apiKeyEnvVar");
+        String originalAa419KeyVariable = instanceField(Descriptor.AA419, "apiKeyEnvVar");
 
         try {
-            setInstanceField(Descriptor.THREATFOX, "apiKeyEnvVar", environment.getKey());
+            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", environment.getKey());
 
-            String resolved = Descriptor.THREATFOX.getResolvedUrls().getFirst();
-            assertThat(resolved).contains(environment.getValue());
-            assertThat(Descriptor.THREATFOX.redact(resolved))
+            String leaked = "https://x.test/" + environment.getValue() + "/list";
+            assertThat(Descriptor.AA419.redact(leaked))
                     .doesNotContain(environment.getValue())
                     .contains("%api_key%");
-            assertThat(Descriptor.THREATFOX.redact("Timeout for " + resolved))
+            assertThat(Descriptor.AA419.redact("Timeout for " + leaked))
                     .doesNotContain(environment.getValue());
         } finally {
-            setInstanceField(Descriptor.THREATFOX, "apiKeyEnvVar", originalThreatfoxKeyVariable);
+            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
         }
 
         assertThat(Descriptor.OPEN_PHISH.redact("https://example.test/list")).isEqualTo("https://example.test/list");
@@ -148,20 +127,17 @@ class DescriptorTest {
         String originalCaseInsensitiveBlankKeyValue =
                 caseInsensitiveEnvironment.put(blankKeyVariable, " ");
         String originalAa419KeyVariable = instanceField(Descriptor.AA419, "apiKeyEnvVar");
-        String originalThreatfoxKeyVariable = instanceField(Descriptor.THREATFOX, "apiKeyEnvVar");
 
         try {
             setInstanceField(Descriptor.AA419, "apiKeyEnvVar", null);
             assertThat(Descriptor.AA419.getAuthHeaderValue()).isNull();
 
             setInstanceField(Descriptor.AA419, "apiKeyEnvVar", blankKeyVariable);
-            setInstanceField(Descriptor.THREATFOX, "apiKeyEnvVar", blankKeyVariable);
 
             assertThat(Descriptor.AA419.getAuthHeaderValue()).isNull();
-            assertThat(Descriptor.THREATFOX.getResolvedUrls()).isEmpty();
+            assertThat(Descriptor.AA419.getResolvedUrls()).isEmpty();
         } finally {
             setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
-            setInstanceField(Descriptor.THREATFOX, "apiKeyEnvVar", originalThreatfoxKeyVariable);
 
             if (originalBlankKeyValue == null) {
                 environment.remove(blankKeyVariable);

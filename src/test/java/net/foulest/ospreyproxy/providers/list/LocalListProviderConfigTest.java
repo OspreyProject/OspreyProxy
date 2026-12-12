@@ -33,13 +33,6 @@ class LocalListProviderConfigTest {
     }
 
     @Test
-    void acomicsProviderUsesAcomicsDescriptor() {
-        LocalListProvider provider = config.acomicsProvider();
-        Assertions.assertThat(provider.getEndpointName()).isEqualTo(Descriptor.ACOMICS.getEndpointName());
-        Assertions.assertThat(provider.getDisplayName()).isEqualTo(Descriptor.ACOMICS.getShortName());
-    }
-
-    @Test
     void phishuntProviderUsesPhishuntIoDescriptor() {
         LocalListProvider provider = config.phishuntProvider();
         Assertions.assertThat(provider.getEndpointName()).isEqualTo(Descriptor.PHISHUNT_IO.getEndpointName());
@@ -58,20 +51,6 @@ class LocalListProviderConfigTest {
         LocalListProvider provider = config.sinkingYachtsProvider();
         Assertions.assertThat(provider.getEndpointName()).isEqualTo(Descriptor.SINKING_YACHTS.getEndpointName());
         Assertions.assertThat(provider.getDisplayName()).isEqualTo(Descriptor.SINKING_YACHTS.getShortName());
-    }
-
-    @Test
-    void threatfoxProviderUsesThreatfoxDescriptor() {
-        LocalListProvider provider = config.threatfoxProvider();
-        Assertions.assertThat(provider.getEndpointName()).isEqualTo(Descriptor.THREATFOX.getEndpointName());
-        Assertions.assertThat(provider.getDisplayName()).isEqualTo(Descriptor.THREATFOX.getShortName());
-    }
-
-    @Test
-    void urlhausProviderUsesUrlhausDescriptor() {
-        LocalListProvider provider = config.urlhausProvider();
-        Assertions.assertThat(provider.getEndpointName()).isEqualTo(Descriptor.URLHAUS.getEndpointName());
-        Assertions.assertThat(provider.getDisplayName()).isEqualTo(Descriptor.URLHAUS.getShortName());
     }
 
     @Test

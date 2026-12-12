@@ -40,17 +40,15 @@ public class SecurityFilter implements Filter {
     // Maximum allowed body size (10 KB)
     private static final int MAX_BODY_SIZE = 10_240;
 
-    // Bulk link submissions from feed partners can far exceed the 10 KB provider-lookup cap,
+    // Reporting-test event batches can far exceed the 10 KB provider-lookup cap,
     // so they get their own larger ceiling (256 KB).
     private static final int MAX_LARGE_BODY_SIZE = 262_144;
-    private static final String SUBMIT_PREFIX = "/submit/";
     private static final String REPORTING_TEST_PREFIX = "/reporting/test/";
 
     // Single-segment paths that are NOT extension-facing provider endpoints and therefore never require
     // a tenant key. Everything else that is a single-segment POST is a provider endpoint.
     private static final Set<String> RESERVED_PATHS = Set.of(
-            "check", "result", "internal", "actuator", "error", "favicon.ico", "updates", "reporting", "contact",
-            "submit"
+            "check", "result", "internal", "actuator", "error", "favicon.ico", "updates", "reporting", "contact"
     );
 
     // Failed tenant-key attempts allowed per client IP per minute. Beyond this the client is refused with
@@ -129,7 +127,7 @@ public class SecurityFilter implements Filter {
             return;
         }
 
-        // Bulk link submissions take large bodies; every other endpoint keeps the strict
+        // Reporting-test batches take large bodies; every other endpoint keeps the strict
         // provider-lookup cap.
         int maxBodySize = isLargeBodyPath(httpRequest) ? MAX_LARGE_BODY_SIZE : MAX_BODY_SIZE;
 
@@ -184,9 +182,8 @@ public class SecurityFilter implements Filter {
         String key = request.getHeader(tenantService.getHeaderName());
         Tenant tenant = tenantService.resolve(key);
 
-        // Reject a missing or unknown key without revealing which of the two it was. Submission-feed
-        // keys live in the same store but only ever authorize POST /submit/{feed}, never lookups.
-        if (tenant == null || tenant.id().startsWith(TenantService.SUBMIT_TENANT_PREFIX)) {
+        // Reject a missing or unknown key without revealing which of the two it was.
+        if (tenant == null) {
             // Logged only while the client is within its failure budget, so a flood cannot flood the log
             if (failures.tryConsume(1)) {
                 log.warn("Rejected provider request with missing or invalid tenant key");
@@ -209,10 +206,10 @@ public class SecurityFilter implements Filter {
 
     /**
      * Whether the request targets an endpoint that accepts larger JSON bodies than the
-     * provider-lookup endpoints: bulk submissions and reporting-test event batches.
+     * provider-lookup endpoints: reporting-test event batches.
      *
      * @param request The incoming request.
-     * @return {@code true} if the path is under {@code /submit/} or {@code /reporting/test/}.
+     * @return {@code true} if the path is under {@code /reporting/test/}.
      */
     private static boolean isLargeBodyPath(@NonNull HttpServletRequest request) {
         String path = request.getServletPath();
@@ -220,7 +217,7 @@ public class SecurityFilter implements Filter {
         if (path == null || path.isEmpty()) {
             path = request.getRequestURI();
         }
-        return path != null && (path.startsWith(SUBMIT_PREFIX) || path.startsWith(REPORTING_TEST_PREFIX));
+        return path != null && path.startsWith(REPORTING_TEST_PREFIX);
     }
 
     /**

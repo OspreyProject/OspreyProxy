@@ -24,7 +24,7 @@ class SecurityFilterTest {
         verify(put.response).setStatus(405);
         verifyNoInteractions(put.chain);
 
-        Invocation missingLength = invocation("POST", "/submit/acomics", -1, "application/json");
+        Invocation missingLength = invocation("POST", "/reporting/test/token", -1, "application/json");
         filter.doFilter(missingLength.request, missingLength.response, missingLength.chain);
         verify(missingLength.response).setStatus(400);
 
@@ -32,13 +32,13 @@ class SecurityFilterTest {
         filter.doFilter(oversized.request, oversized.response, oversized.chain);
         verify(oversized.response).setStatus(400);
 
-        Invocation invalidType = invocation("POST", "/submit/acomics", 10, "text/plain");
+        Invocation invalidType = invocation("POST", "/reporting/test/token", 10, "text/plain");
         filter.doFilter(invalidType.request, invalidType.response, invalidType.chain);
         verify(invalidType.response).setStatus(415);
     }
 
     @Test
-    void permitsBodylessAndLargeSubmissionJsonRequests() throws Exception {
+    void permitsBodylessAndLargeReportingTestJsonRequests() throws Exception {
         TenantService tenants = mock(TenantService.class);
         SecurityFilter filter = new SecurityFilter(tenants);
 
@@ -46,7 +46,7 @@ class SecurityFilterTest {
         filter.doFilter(get.request, get.response, get.chain);
         verify(get.chain).doFilter(get.request, get.response);
 
-        Invocation submit = invocation("POST", "/submit/acomics", 262_144, "Application/Json; charset=utf-8");
+        Invocation submit = invocation("POST", "/reporting/test/token", 262_144, "Application/Json; charset=utf-8");
         filter.doFilter(submit.request, submit.response, submit.chain);
         verify(submit.chain).doFilter(submit.request, submit.response);
     }
@@ -61,13 +61,6 @@ class SecurityFilterTest {
         Invocation unknown = invocation("POST", "/provider", 2, "application/json");
         filter.doFilter(unknown.request, unknown.response, unknown.chain);
         verify(unknown.response).setStatus(401);
-
-        Tenant submitKey = mock(Tenant.class);
-        when(submitKey.id()).thenReturn("submit-feed");
-        when(tenants.resolve(any())).thenReturn(submitKey);
-        Invocation submissionKey = invocation("POST", "/provider", 2, "application/json");
-        filter.doFilter(submissionKey.request, submissionKey.response, submissionKey.chain);
-        verify(submissionKey.response).setStatus(401);
 
         Tenant normal = mock(Tenant.class);
         when(normal.id()).thenReturn("tenant-a");
@@ -100,7 +93,7 @@ class SecurityFilterTest {
         verify(provider.response).setStatus(429);
 
         Invocation submit = invocation("POST", null, 262_144, "application/json");
-        when(submit.request.getRequestURI()).thenReturn("/submit/acomics");
+        when(submit.request.getRequestURI()).thenReturn("/reporting/test/token");
         filter.doFilter(submit.request, submit.response, submit.chain);
         verify(submit.chain).doFilter(submit.request, submit.response);
     }
@@ -119,15 +112,15 @@ class SecurityFilterTest {
         filter.doFilter(nested.request, nested.response, nested.chain);
         verify(nested.chain).doFilter(nested.request, nested.response);
 
-        Invocation missingType = invocation("POST", "/submit/acomics", 2, null);
+        Invocation missingType = invocation("POST", "/reporting/test/token", 2, null);
         filter.doFilter(missingType.request, missingType.response, missingType.chain);
         verify(missingType.response).setStatus(415);
 
-        Invocation invalidSuffix = invocation("POST", "/submit/acomics", 2, "application/jsonx");
+        Invocation invalidSuffix = invocation("POST", "/reporting/test/token", 2, "application/jsonx");
         filter.doFilter(invalidSuffix.request, invalidSuffix.response, invalidSuffix.chain);
         verify(invalidSuffix.response).setStatus(415);
 
-        Invocation exactType = invocation("POST", "/submit/acomics", 2, "application/json");
+        Invocation exactType = invocation("POST", "/reporting/test/token", 2, "application/json");
         filter.doFilter(exactType.request, exactType.response, exactType.chain);
         verify(exactType.chain).doFilter(exactType.request, exactType.response);
     }

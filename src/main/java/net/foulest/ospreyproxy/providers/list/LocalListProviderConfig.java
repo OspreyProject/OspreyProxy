@@ -40,17 +40,6 @@ public class LocalListProviderConfig {
     }
 
     /**
-     * Defines a bean for the Acomics Anti-Spam feed, which uses the ACOMICS descriptor.
-     * This feed has no upstream URL; it is populated through the authenticated submission API.
-     *
-     * @return A LocalListProvider instance configured for the Acomics Anti-Spam feed.
-     */
-    @Bean
-    public LocalListProvider acomicsProvider() {
-        return new LocalListProvider(Descriptor.ACOMICS);
-    }
-
-    /**
      * Defines a bean for the Phishunt.io local list provider, which uses the PHISHUNT_IO descriptor.
      *
      * @return A LocalListProvider instance configured for the Phishunt.io list.
@@ -78,26 +67,6 @@ public class LocalListProviderConfig {
     @Bean
     public LocalListProvider sinkingYachtsProvider() {
         return new LocalListProvider(Descriptor.SINKING_YACHTS);
-    }
-
-    /**
-     * Defines a bean for the THREATfox local list provider, which uses the THREATFOX descriptor.
-     *
-     * @return A LocalListProvider instance configured for the THREATfox list.
-     */
-    @Bean
-    public LocalListProvider threatfoxProvider() {
-        return new LocalListProvider(Descriptor.THREATFOX);
-    }
-
-    /**
-     * Defines a bean for the URLhaus local list provider, which uses the URLHAUS descriptor.
-     *
-     * @return A LocalListProvider instance configured for the URLhaus list.
-     */
-    @Bean
-    public LocalListProvider urlhausProvider() {
-        return new LocalListProvider(Descriptor.URLHAUS);
     }
 
     /**
