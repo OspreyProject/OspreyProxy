@@ -715,12 +715,15 @@ public class CheckHandler {
             host = host.substring(4);
         }
 
-        if (host.length() > 253 || !host.contains(".")) {
+        boolean ipv6 = host.indexOf(':') >= 0;
+
+        // A colon host must be a well-formed IPv6 literal; any other host needs at least one dot
+        if (host.length() > 253 || (ipv6 ? !NetworkUtil.isIpv6Literal(host) : !host.contains("."))) {
             return null;
         }
 
         // IDN-encode registrable hostnames; leave IP literals (which contain ':' or are dotted quads) alone
-        if (host.indexOf(':') < 0) {
+        if (!ipv6) {
             try {
                 host = NetworkUtil.toAsciiHost(host);
             } catch (IllegalArgumentException e) {
@@ -744,7 +747,9 @@ public class CheckHandler {
             path = "";
         }
 
-        String canonicalUrl = "https://" + host + path + RequestUtil.retainedQuery(host, path, uri.getRawQuery());
+        // Brackets IPv6 literal hosts so the authority is valid, as RequestUtil.reconstructURI does
+        String authorityHost = ipv6 ? ("[" + host + "]") : host;
+        String canonicalUrl = "https://" + authorityHost + path + RequestUtil.retainedQuery(host, path, uri.getRawQuery());
         String bareHost = RequestUtil.getBareHost(host);
         boolean hasRegistrable = RequestUtil.hasRegistrableDomain(host);
         return new PreparedUrl(host, bareHost, canonicalUrl, hasRegistrable);

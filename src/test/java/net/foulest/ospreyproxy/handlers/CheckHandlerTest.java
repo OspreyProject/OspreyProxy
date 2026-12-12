@@ -64,6 +64,21 @@ class CheckHandlerTest {
     }
 
     @Test
+    void prepareAcceptsPublicIpv6LiteralsAndBracketsThemInTheCanonicalUrl() {
+        PreparedUrl ipv6 = CheckHandler.prepare("https://[2606:4700::1111]/x");
+        Assertions.assertThat(ipv6).isNotNull();
+        Assertions.assertThat(ipv6.host()).isEqualTo("2606:4700::1111");
+        Assertions.assertThat(ipv6.canonicalUrl()).isEqualTo("https://[2606:4700::1111]/x");
+
+        PreparedUrl mapped = CheckHandler.prepare("https://[::ffff:8.8.8.8]/x");
+        Assertions.assertThat(mapped).isNotNull();
+        Assertions.assertThat(mapped.canonicalUrl()).isEqualTo("https://[::ffff:8.8.8.8]/x");
+
+        // A registry authority whose host part contains a colon is not an IPv6 literal
+        Assertions.assertThat(CheckHandler.prepare("https://a_b:c:443/x")).isNull();
+    }
+
+    @Test
     void checkRejectsMissingUrlAndExhaustedBurstBudget() {
         CheckHandler handler = handler(null, List.of(), 1);
         HttpServletRequest request = request();

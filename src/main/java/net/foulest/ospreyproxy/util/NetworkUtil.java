@@ -336,7 +336,7 @@ public final class NetworkUtil {
      * @param host The candidate host (expected bare and lowercased).
      * @return {@code true} if {@code host} is a syntactically valid IPv6 literal.
      */
-    static boolean isIpv6Literal(@NonNull String host) {
+    public static boolean isIpv6Literal(@NonNull String host) {
         if (host.indexOf(':') < 0
                 || host.indexOf('%') >= 0
                 || host.indexOf('[') >= 0
