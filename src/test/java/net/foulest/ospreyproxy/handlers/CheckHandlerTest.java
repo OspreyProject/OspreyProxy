@@ -328,12 +328,26 @@ class CheckHandlerTest {
         Assertions.assertThat(sent.getValue().bodyPublisher().orElseThrow().contentLength())
                 .isEqualTo("secret=secret&response=captcha&remoteip=2001%3Adb8%3A%3A1".length());
         Assertions.assertThat(sent.getValue().timeout()).contains(Duration.ofSeconds(7));
+
+        // Each hint below fails exactly one check, so only that check can keep remoteip out of the form
+        long withoutHint = "secret=secret&response=captcha".length();
         when(request.getHeader("X-Real-IP")).thenReturn("not-an-ip");
+        Assertions.assertThat(sentFormLength(handler, client, request)).as("non-IP characters").isEqualTo(withoutHint);
+        when(request.getHeader("X-Real-IP")).thenReturn("1".repeat(46));
+        Assertions.assertThat(sentFormLength(handler, client, request)).as("over 45 characters").isEqualTo(withoutHint);
+        when(request.getHeader("X-Real-IP")).thenReturn("1".repeat(45));
+        Assertions.assertThat(sentFormLength(handler, client, request)).as("exactly 45 characters")
+                .isEqualTo(withoutHint + "&remoteip=".length() + 45);
+        when(request.getRemoteAddr()).thenReturn("8.8.8.8");
+        when(request.getHeader("X-Real-IP")).thenReturn("2001:db8::1");
+        Assertions.assertThat(sentFormLength(handler, client, request)).as("untrusted peer").isEqualTo(withoutHint);
+        when(request.getRemoteAddr()).thenReturn("127.0.0.1");
+
+        // The token length cap rejects before any request, so test it while Cloudflare would still accept
         Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
-                new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
-        when(request.getHeader("X-Real-IP")).thenReturn("x".repeat(46));
+                new Class[]{String.class, HttpServletRequest.class}, "x".repeat(2048), request)).isEqualTo(true);
         Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
-                new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
+                new Class[]{String.class, HttpServletRequest.class}, "x".repeat(2049), request)).isEqualTo(false);
 
         when(response.statusCode()).thenReturn(400);
         Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
@@ -342,8 +356,6 @@ class CheckHandlerTest {
                 new Class[]{String.class, HttpServletRequest.class}, null, request)).isEqualTo(false);
         Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
                 new Class[]{String.class, HttpServletRequest.class}, " ", request)).isEqualTo(false);
-        Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
-                new Class[]{String.class, HttpServletRequest.class}, "x".repeat(2049), request)).isEqualTo(false);
 
         HttpClient interruptedClient = mock(HttpClient.class);
         when(interruptedClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
@@ -364,6 +376,15 @@ class CheckHandlerTest {
         CheckHandler failed = handler(null, List.of(), 5, mock(ProxyHandler.class), true, "secret", failedClient, 1);
         Assertions.assertThat(invokeInstance(failed, "verifyTurnstile",
                 new Class[]{String.class, HttpServletRequest.class}, "captcha", request())).isEqualTo(false);
+    }
+
+    private static long sentFormLength(CheckHandler handler, HttpClient client, HttpServletRequest request)
+            throws Exception {
+        Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
+                new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
+        ArgumentCaptor<HttpRequest> sent = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client, atLeastOnce()).send(sent.capture(), any(HttpResponse.BodyHandler.class));
+        return sent.getValue().bodyPublisher().orElseThrow().contentLength();
     }
 
     @Test

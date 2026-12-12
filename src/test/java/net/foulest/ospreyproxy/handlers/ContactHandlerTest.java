@@ -165,13 +165,19 @@ class ContactHandlerTest {
             assertThat(requestCaptor.getValue().bodyPublisher().orElseThrow().contentLength())
                     .isEqualTo("secret=secret&response=captcha&remoteip=2001%3Adb8%3A%3A1".length());
 
+            // Each hint below fails exactly one check, so only that check can keep remoteip out of the form
+            long withoutHint = "secret=secret&response=captcha".length();
             when(request.getHeader("X-Real-IP")).thenReturn("not-an-ip");
-            assertThat(invokeInstance(handler, "verifyTurnstile",
-                    new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
-
-            when(request.getHeader("X-Real-IP")).thenReturn("x".repeat(46));
-            assertThat(invokeInstance(handler, "verifyTurnstile",
-                    new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
+            assertThat(sentFormLength(handler, client, request)).as("non-IP characters").isEqualTo(withoutHint);
+            when(request.getHeader("X-Real-IP")).thenReturn("1".repeat(46));
+            assertThat(sentFormLength(handler, client, request)).as("over 45 characters").isEqualTo(withoutHint);
+            when(request.getHeader("X-Real-IP")).thenReturn("1".repeat(45));
+            assertThat(sentFormLength(handler, client, request)).as("exactly 45 characters")
+                    .isEqualTo(withoutHint + "&remoteip=".length() + 45);
+            when(request.getRemoteAddr()).thenReturn("8.8.8.8");
+            when(request.getHeader("X-Real-IP")).thenReturn("2001:db8::1");
+            assertThat(sentFormLength(handler, client, request)).as("untrusted peer").isEqualTo(withoutHint);
+            when(request.getRemoteAddr()).thenReturn("127.0.0.1");
 
             when(response.statusCode()).thenReturn(400);
             assertThat(invokeInstance(handler, "verifyTurnstile",
@@ -692,5 +698,14 @@ class ContactHandlerTest {
         Method method = target.getClass().getDeclaredMethod(name, types);
         method.setAccessible(true);
         return method.invoke(target, args);
+    }
+
+    private static long sentFormLength(ContactHandler handler, HttpClient client, HttpServletRequest request)
+            throws Exception {
+        assertThat(invokeInstance(handler, "verifyTurnstile",
+                new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
+        ArgumentCaptor<HttpRequest> sent = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client, atLeastOnce()).send(sent.capture(), any(HttpResponse.BodyHandler.class));
+        return sent.getValue().bodyPublisher().orElseThrow().contentLength();
     }
 }
