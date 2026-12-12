@@ -101,26 +101,15 @@ class AlphaMountainTest {
     }
 
     @Test
-    void rejectsMissingApiProviderConfiguration() {
-        // API_KEY is read from the environment once, so the missing-key rejection is stubbed to keep
-        // this test independent of whether the host has the key set
-        try (MockedStatic<APIKeyUtil> keys = Mockito.mockStatic(APIKeyUtil.class)) {
-            keys.when(() -> APIKeyUtil.requireNonBlank(ArgumentMatchers.any(), ArgumentMatchers.anyString()))
-                    .thenAnswer(invocation -> {
-                        throw new IllegalStateException(invocation.getArgument(1, String.class));
-                    });
+    void validateConfigChecksThisProvidersOwnKeyAndNamesItsVariable() throws ReflectiveOperationException {
+        // API_KEY is read from the environment once, so the check is verified by its arguments: the
+        // blank/present outcomes of requireNonBlank itself are covered by APIKeyUtilTest
+        String rawKey = readApiKey();
 
-            Assertions.assertThatThrownBy(() -> new AlphaMountain().validateConfig())
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("ALPHAMOUNTAIN_API_KEY");
-        }
-    }
-
-    @Test
-    void acceptsApiProviderConfigurationWhenKeyIsPresent() {
         try (MockedStatic<APIKeyUtil> keys = Mockito.mockStatic(APIKeyUtil.class)) {
-            Assertions.assertThatCode(() -> new AlphaMountain().validateConfig()).doesNotThrowAnyException();
-            keys.verify(() -> APIKeyUtil.requireNonBlank(ArgumentMatchers.any(), ArgumentMatchers.anyString()));
+            new AlphaMountain().validateConfig();
+            keys.verify(() -> APIKeyUtil.requireNonBlank(ArgumentMatchers.eq(rawKey),
+                    ArgumentMatchers.contains("ALPHAMOUNTAIN_API_KEY")));
         }
     }
 
