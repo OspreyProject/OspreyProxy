@@ -705,6 +705,27 @@ class LocalListUtilTest {
     }
 
     @Test
+    void markupSniffingSkipsByteOrderMarksAndWhitespaceThenRewinds() {
+        Class<?>[] types = {InputStream.class};
+        InputStream framed = new ByteArrayInputStream("\ufeff \t\r\n<html>".getBytes(StandardCharsets.UTF_8));
+        assertThat(invoke("startsWithMarkup", types, framed)).isEqualTo(true);
+        assertThat(invoke("startsWithMarkup", types, new ByteArrayInputStream(
+                "\ufeffa".getBytes(StandardCharsets.UTF_8)))).isEqualTo(false);
+
+        InputStream padded = new ByteArrayInputStream((" ".repeat(1024) + "<html>").getBytes(StandardCharsets.UTF_8));
+        assertThat(invoke("startsWithMarkup", types, padded)).isEqualTo(false);
+        assertThat(invoke("startsWithMarkup", types, new ByteArrayInputStream(new byte[0]))).isEqualTo(false);
+
+        InputStream plain = new ByteArrayInputStream("a.example\n".getBytes(StandardCharsets.UTF_8));
+        assertThat(invoke("startsWithMarkup", types, plain)).isEqualTo(false);
+        try {
+            assertThat(plain.read()).isEqualTo('a');
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    @Test
     void attemptFetchReportsParseFailuresAsIoFailures() {
         assertReflectionCause(IOException.class, () -> fetchAttempt(Descriptor.OPEN_PHISH,
                 "https://feed.test/oversized", null, null,

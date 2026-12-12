@@ -88,6 +88,12 @@ class Quad9Test {
         Assertions.assertThat(provider.interpret(header(0x03, 1), (Map<String, Object>) null))
                 .isEqualTo(LookupResult.ALLOWED);
 
+        // An authority count of 256 has a zero low byte but is not an empty authority section
+        byte[] largeAuthority = header(0x03, 0);
+        largeAuthority[8] = 0x01;
+        Assertions.assertThat(provider.interpret(largeAuthority, (Map<String, Object>) null))
+                .isEqualTo(LookupResult.ALLOWED);
+
         // NOERROR answers are clean
         Assertions.assertThat(provider.interpret(header(0x80, 0), (Map<String, Object>) null))
                 .isEqualTo(LookupResult.ALLOWED);

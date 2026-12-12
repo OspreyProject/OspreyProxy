@@ -49,6 +49,21 @@ class ReportingTestHandlerTest {
         Assertions.assertThat(limited.poll(TOKEN, request(false))).isSameAs(ErrorUtil.RESP_429);
     }
 
+    @Test
+    void receiveDropsTheOldestPayloadsOnceASessionExceedsItsByteBudget() {
+        ReportingTestHandler handler = handler(100);
+        String padding = "x".repeat(250_000);
+
+        // Five ~250 KB payloads exceed the 1 MiB session budget well before the 30-payload cap
+        for (int i = 0; i < 5; i++) {
+            Assertions.assertThat(handler.receive(TOKEN, "{\"number\":" + i + ",\"pad\":\"" + padding + "\"}",
+                    request(false)).getStatusCode().value()).isEqualTo(200);
+        }
+
+        String payloads = handler.poll(TOKEN, request(false)).getBody();
+        Assertions.assertThat(payloads).doesNotContain("\"number\":0").contains("\"number\":1", "\"number\":4");
+    }
+
     private static ReportingTestHandler handler(long capacity) {
         return new ReportingTestHandler(30, 10, capacity, 3600);
     }

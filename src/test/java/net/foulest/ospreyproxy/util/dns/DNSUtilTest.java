@@ -8,6 +8,7 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -191,6 +192,27 @@ public class DNSUtilTest {
 
     private static byte[] answer(int type, int clazz, long ttl, byte[] rdata) {
         return concat(answerPrefix(type, clazz, ttl, rdata.length), rdata);
+    }
+
+    @Test
+    void expandNameRejectsEveryMalformedNameShape() throws Exception {
+        Method expand = DNSUtil.class.getDeclaredMethod("expandName", byte[].class, int.class, int.class);
+        expand.setAccessible(true);
+
+        byte[] valid = name("a.example");
+        Assertions.assertThat((byte[]) expand.invoke(null, valid, 0, valid.length)).isEqualTo(valid);
+
+        // A label running past the field, a reserved 0x40 label type, and a name with no terminating zero
+        Assertions.assertThat(expand.invoke(null, new byte[]{3, 'a', 'b'}, 0, 3)).isNull();
+        Assertions.assertThat(expand.invoke(null, new byte[]{0x40, 'a'}, 0, 2)).isNull();
+        Assertions.assertThat(expand.invoke(null, new byte[]{1, 'a'}, 0, 2)).isNull();
+
+        // A compression pointer whose second byte lies outside the field
+        Assertions.assertThat(expand.invoke(null, new byte[]{1, 'a', 0, (byte) 0xC0}, 3, 4)).isNull();
+
+        // A name longer than the 255-byte wire limit
+        byte[] tooLong = name(String.join(".", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63)));
+        Assertions.assertThat(expand.invoke(null, tooLong, 0, tooLong.length)).isNull();
     }
 
     private static byte[] answerPrefix(int type, int clazz, long ttl, int length) {

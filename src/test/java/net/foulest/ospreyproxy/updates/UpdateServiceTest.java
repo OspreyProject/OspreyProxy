@@ -202,6 +202,11 @@ class UpdateServiceTest {
 
         rewrite(service, releases, "{\"releases\":[]}", stamp + 30_000);
         Assertions.assertThat(service.catalog().releases()).isEmpty();
+
+        // An empty document is an empty catalog, not a misshapen one
+        rewrite(service, releases, goodReleases, stamp + 35_000);
+        rewrite(service, releases, "{}", stamp + 40_000);
+        Assertions.assertThat(service.catalog().releases()).isEmpty();
     }
 
     private static void rewrite(UpdateService service, Path file, String content, long modifiedMillis) throws Exception {

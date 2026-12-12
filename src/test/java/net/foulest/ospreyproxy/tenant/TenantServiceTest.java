@@ -105,6 +105,12 @@ class TenantServiceTest {
     void enabledServiceRejectsInvalidDefaultRates() {
         Assertions.assertThatThrownBy(() -> new TenantService(true, "X-Tenant", "", 0, 1, 400, 60))
                 .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() -> new TenantService(true, "X-Tenant", "", 11, 0, 400, 60))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() -> new TenantService(true, "X-Tenant", "", 11, 1, 1_000_000_001L, 60))
+                .isInstanceOf(IllegalArgumentException.class);
+        Assertions.assertThatThrownBy(() -> new TenantService(true, "X-Tenant", "", 11, 1, 400, -1))
+                .isInstanceOf(IllegalArgumentException.class);
         Assertions.assertThatCode(() -> new TenantService(false, "X-Tenant", "", 0, 1, 400, 60))
                 .doesNotThrowAnyException();
     }

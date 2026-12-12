@@ -1,11 +1,15 @@
 package net.foulest.ospreyproxy.security;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import io.github.bucket4j.Bucket;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import net.foulest.ospreyproxy.tenant.Tenant;
 import net.foulest.ospreyproxy.tenant.TenantService;
+import net.foulest.ospreyproxy.util.RequestUtil;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -177,6 +181,27 @@ class SecurityFilterTest {
         verify(refused.response).setStatus(429);
         verifyNoInteractions(refused.chain);
         verify(tenants, times(20)).resolve(any());
+    }
+
+    @Test
+    void stillRejectsAnUnknownKeyWhenAConcurrentFailureSpentTheLastBudgetToken() throws Exception {
+        TenantService tenants = mock(TenantService.class);
+        when(tenants.isEnabled()).thenReturn(true);
+        when(tenants.getHeaderName()).thenReturn("X-Key");
+        SecurityFilter filter = new SecurityFilter(tenants);
+        Invocation unknown = invocation("POST", "/provider", 2, "application/json");
+
+        // The budget check passed, but another request took the last token before this one could
+        Bucket raced = mock(Bucket.class);
+        when(raced.getAvailableTokens()).thenReturn(1L);
+        when(raced.tryConsume(1)).thenReturn(false);
+        Cache<String, Bucket> buckets = (Cache<String, Bucket>) ReflectionTestUtils.getField(filter, "authFailureBuckets");
+        buckets.put(RequestUtil.hashClientIp(unknown.request, "tenant-auth"), raced);
+
+        filter.doFilter(unknown.request, unknown.response, unknown.chain);
+
+        verify(unknown.response).setStatus(401);
+        verifyNoInteractions(unknown.chain);
     }
 
     private static Invocation invocation(String method, String path, long contentLength, String contentType) throws Exception {

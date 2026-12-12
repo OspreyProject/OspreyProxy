@@ -449,6 +449,30 @@ class CheckHandlerTest {
     }
 
     @Test
+    void prepareHandlesRegistryAuthoritiesWithoutAPortEmptyHostsAndEscapes() {
+        Assertions.assertThat(CheckHandler.prepare("https://a_b/x")).isNull();
+        Assertions.assertThat(CheckHandler.prepare("https://:443/x")).isNull();
+        Assertions.assertThat(CheckHandler.prepare("https://u@/x")).isNull();
+        Assertions.assertThat(CheckHandler.prepare("https://a%41_b.example/x")).isNull();
+    }
+
+    @Test
+    void aLiveVerdictWithNoCheckerResultIsShownAsAllowed() throws Exception {
+        Provider provider = provider("empty");
+        LookupVerdict empty = mock(LookupVerdict.class);
+        when(empty.results()).thenReturn(List.of());
+        ProxyHandler proxy = mock(ProxyHandler.class);
+        when(proxy.resolveForCheck(eq(provider), any())).thenReturn(empty);
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        handler(null, List.of(provider), 10, proxy)
+                .check(new CheckRequest("example.com", null, false), request()).getBody().writeTo(output);
+
+        Assertions.assertThat(output.toString(StandardCharsets.UTF_8))
+                .contains("\"provider\":\"empty\",\"result\":\"allowed\",\"results\":[\"allowed\"]");
+    }
+
+    @Test
     void prepareRejectsHostsThatCannotBeIdnEncoded() {
         Assertions.assertThat(CheckHandler.prepare("https://" + "a".repeat(64) + ".example")).isNull();
         Assertions.assertThat(CheckHandler.prepare("https://example.com")).isNotNull();

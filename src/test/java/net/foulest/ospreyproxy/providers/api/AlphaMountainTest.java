@@ -219,6 +219,20 @@ class AlphaMountainTest {
     }
 
     @Test
+    void interpretAllReturnsAllowedWhenAThreatCategoryHasAReportedLowConfidence() {
+        for (int threatCategory : new int[]{51, 39}) {
+            Map<String, Object> category = new LinkedHashMap<>();
+            category.put("categories", List.of(threatCategory));
+            category.put("confidence", 0.5);
+            category.put("source", "other");
+            Map<String, Object> data = Map.of("category", category);
+
+            LookupVerdict verdict = provider.interpretAll(bytes(data), "https://example.com");
+            Assertions.assertThat(verdict).as("category %d", threatCategory).isEqualTo(LookupVerdict.ALLOWED);
+        }
+    }
+
+    @Test
     void interpretAllReturnsSuspiciousForSpamCategory() {
         Map<String, Object> category = Map.of("categories", List.of(70));
         Map<String, Object> data = Map.of("category", category);

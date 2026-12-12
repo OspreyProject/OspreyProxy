@@ -40,6 +40,12 @@ class CircuitBreakerServiceTest {
         service.recordFailure("downstream", 9, new IllegalStateException("down"));
 
         Assertions.assertThat(service.isOpen("downstream")).isTrue();
+
+        // An I/O failure is recorded as it is, not wrapped
+        IOException reset = new IOException("connection reset");
+        service.recordFailure("io", 9, reset);
+        Assertions.assertThat(service.isOpen("io")).isTrue();
+        Assertions.assertThat(registry.circuitBreaker("io").getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
     }
 
     @Test

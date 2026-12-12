@@ -1,6 +1,7 @@
 package net.foulest.ospreyproxy.security;
 
 import net.foulest.ospreyproxy.tenant.TenantService;
+import net.foulest.ospreyproxy.util.RequestUtil;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -8,6 +9,8 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.filter.CorsFilter;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -44,6 +47,23 @@ class SecurityConfigTest {
         registration.getFilter().doFilter(request, response, (ignoredRequest, ignoredResponse) -> {
         });
         assertThat(response.getHeader("Access-Control-Allow-Origin")).isNull();
+    }
+
+    @Test
+    void configureTrustedProxiesTrustsEveryLoopbackFormOnlyWhenLoopbackIsListed() {
+        SecurityConfig config = new SecurityConfig();
+
+        try {
+            ReflectionTestUtils.setField(config, "trustedProxyAddresses", List.of("::1", "10.0.0.2"));
+            config.configureTrustedProxies();
+            assertThat(RequestUtil.getTrustedProxies()).containsExactlyInAnyOrder("0:0:0:0:0:0:0:1", "10.0.0.2");
+
+            ReflectionTestUtils.setField(config, "trustedProxyAddresses", List.of("10.0.0.3"));
+            config.configureTrustedProxies();
+            assertThat(RequestUtil.getTrustedProxies()).containsExactly("10.0.0.3");
+        } finally {
+            RequestUtil.setTrustedProxies(List.of("127.0.0.1", "::1"));
+        }
     }
 
     @Test

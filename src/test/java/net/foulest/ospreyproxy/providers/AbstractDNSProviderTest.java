@@ -320,6 +320,37 @@ class AbstractDNSProviderTest {
         Assertions.assertThat(registry.circuitBreaker("TestDNS").getState()).isEqualTo(CircuitBreaker.State.HALF_OPEN);
     }
 
+    @Test
+    void thePermissionIsReturnedWhenALookupThrowsBeforeItsGuardedBlock() throws IOException {
+        TestDnsProvider provider = new TestDnsProvider(circuitBreakerService, DNSFormat.PATH_MESSAGE,
+                mockClientReturning(200, "application/dns-message", new byte[]{0x01})) {
+            @Override
+            public @NonNull String getApiUrl() {
+                throw new IllegalStateException("no resolver URL");
+            }
+        };
+
+        Assertions.assertThatThrownBy(() -> provider.lookupAndCache("example.com"))
+                .isInstanceOf(IllegalStateException.class);
+        Mockito.verify(circuitBreakerService).releasePermission("TestDNS");
+    }
+
+    @Test
+    void aRecordedOutcomeIsNotReleasedAgainWhenAnErrorEscapesTheLookup() throws IOException {
+        TestDnsProvider provider = new TestDnsProvider(circuitBreakerService, DNSFormat.PATH_MESSAGE,
+                mockClientReturning(200, "application/dns-message", dnsMessage(0))) {
+            @Override
+            protected LookupResult interpret(byte[] rawBytes, Map<String, Object> jsonResponse) {
+                throw new AssertionError("interpreter bug");
+            }
+        };
+
+        Assertions.assertThatThrownBy(() -> provider.lookupAndCache("example.com"))
+                .isInstanceOf(AssertionError.class);
+        Mockito.verify(circuitBreakerService).recordSuccess(ArgumentMatchers.eq("TestDNS"), ArgumentMatchers.anyLong());
+        Mockito.verify(circuitBreakerService, Mockito.never()).releasePermission("TestDNS");
+    }
+
     // --- lookup: invalid host triggers DNSUtil validation exception (outer catch) ---
 
     @Test

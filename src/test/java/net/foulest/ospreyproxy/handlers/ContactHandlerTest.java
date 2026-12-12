@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -299,6 +300,11 @@ class ContactHandlerTest {
         assertThat(invoke("validate", new Class[]{String.class, String.class, String.class, String.class, String.class},
                 "general", "Name", "name@example.com", "", "short")).isNotNull();
         assertThat(invoke("cleanBlock", new Class[]{Object.class, int.class}, "abcdef", 3)).isEqualTo("abc");
+        for (String malformedDomain : new String[]{"a@localhost", "a@.com", "a@b.c", "a@.b.com", "a@b..com", "a@b.com."}) {
+            assertThat(invoke("isValidEmail", new Class[]{String.class}, malformedDomain))
+                    .as(malformedDomain).isEqualTo(false);
+        }
+        assertThat(invoke("isValidEmail", new Class[]{String.class}, "a@b.co")).isEqualTo(true);
         assertThat(invoke("isIpLiteral", new Class[]{String.class}, "")).isEqualTo(false);
         assertThat(invoke("isIpLiteral", new Class[]{String.class}, "2001:db8:A.1")).isEqualTo(true);
         assertThat(invoke("isIpLiteral", new Class[]{String.class}, "127.0.0.x")).isEqualTo(false);
@@ -490,6 +496,58 @@ class ContactHandlerTest {
         }
 
         verify(jdbc, times(4)).update(startsWith("DELETE FROM contact_submissions"), any(Object[].class));
+    }
+
+    @Test
+    void submitStillAnswersWhenTheUndeliverableRowCannotBeRemoved() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.update(startsWith("DELETE FROM contact_submissions"), any(Object[].class)))
+                .thenThrow(new DataAccessResourceFailureException("locked"));
+        JavaMailSender sender = mailSender();
+        doThrow(new MailSendException("smtp down")).when(sender).send(any(MimeMessage.class));
+        ThreadPoolExecutor direct = mock(ThreadPoolExecutor.class);
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            return null;
+        }).when(direct).execute(any(Runnable.class));
+        ContactHandler handler = handler(jdbc, sender, false, "", mock(HttpClient.class), direct);
+
+        assertThat(handler.submit(validSubmission(), request()).getStatusCode().value()).isEqualTo(200);
+        verify(jdbc).update(startsWith("DELETE FROM contact_submissions"), any(Object[].class));
+    }
+
+    @Test
+    void submitRemovesTheRowAndReportsBusyWhenTheMailQueueRejects() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        ThreadPoolExecutor full = mock(ThreadPoolExecutor.class);
+        doThrow(new RejectedExecutionException("full")).when(full).execute(any(Runnable.class));
+        ContactHandler handler = handler(jdbc, mailSender(), false, "", mock(HttpClient.class), full);
+
+        assertThat(handler.submit(validSubmission(), request()).getStatusCode().value()).isEqualTo(503);
+        verify(jdbc).update(startsWith("DELETE FROM contact_submissions"), any(Object[].class));
+    }
+
+    @Test
+    void verifyStillReportsBusyWhenTheClaimedRowCannotBeRestored() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        ThreadPoolExecutor full = mock(ThreadPoolExecutor.class);
+        doThrow(new RejectedExecutionException("full")).when(full).execute(any(Runnable.class));
+        ContactHandler handler = handler(jdbc, mailSender(), false, "", mock(HttpClient.class), full);
+        Map<String, Object> row = Map.of(
+                "id", 11L, "category", "general", "name", "Ada", "email", "ada@example.com",
+                "company", "", "message", "Complete message", "created_at", 1L);
+        when(jdbc.queryForList(startsWith("SELECT"), any(Object[].class))).thenReturn(List.of(row));
+        when(jdbc.update(startsWith("UPDATE"), any(Object[].class))).thenReturn(1);
+        when(jdbc.update(contains("SET verified_at = 0, token_hash = ?"), any(Object[].class)))
+                .thenThrow(new DataAccessResourceFailureException("locked"));
+
+        assertThat(handler.verify(Map.of("token", "E".repeat(43)), request()).getStatusCode().value()).isEqualTo(503);
+        verify(jdbc).update(contains("SET verified_at = 0, token_hash = ?"), any(Object[].class));
+    }
+
+    private static Map<String, Object> validSubmission() {
+        return Map.of("category", "general", "name", "Ada", "email", "ada@example.com",
+                "message", "This is a complete message.", "token", "ignored");
     }
 
     @SuppressWarnings("unchecked")

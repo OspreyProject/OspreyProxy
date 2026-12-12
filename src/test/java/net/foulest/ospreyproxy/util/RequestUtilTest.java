@@ -15,8 +15,10 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 class RequestUtilTest {
@@ -113,6 +115,36 @@ class RequestUtilTest {
         Mockito.when(request.getHeader("X-Real-IP")).thenReturn("ABCD:EF01::1");
         Assertions.assertThat(RequestUtil.hashClientIp(request, PROVIDER_NAME))
                 .isEqualTo(HashUtil.hashIp("abcd:ef01:0:0::/64"));
+    }
+
+    @Test
+    void canonicalIpLiteralRejectsEveryNonLiteralShapeWithoutALookup() {
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("[::1")).isNull();
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("::1]")).isNull();
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("[]")).isNull();
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("  ")).isNull();
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("1".repeat(46))).isNull();
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("1.2.3")).isNull();
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("1:2:3")).isNull();
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("[::1]")).isEqualTo("0:0:0:0:0:0:0:1");
+    }
+
+    @Test
+    void setTrustedProxiesDropsEntriesThatAreNotIpLiterals() {
+        try {
+            RequestUtil.setTrustedProxies(List.of("proxy.internal", "10.0.0.9"));
+            Assertions.assertThat(RequestUtil.getTrustedProxies()).containsExactly("10.0.0.9");
+        } finally {
+            RequestUtil.setTrustedProxies(List.of("127.0.0.1", "::1"));
+        }
+    }
+
+    @Test
+    void rateLimitKeyFallsBackToTheRawValueWhenItIsNotAParsableAddress() throws Exception {
+        Method rateLimitKey = RequestUtil.class.getDeclaredMethod("rateLimitKey", String.class);
+        rateLimitKey.setAccessible(true);
+
+        Assertions.assertThat(rateLimitKey.invoke(null, "zz::zz")).isEqualTo("zz::zz");
     }
 
     @Test
@@ -330,7 +362,8 @@ class RequestUtilTest {
 
         // Out-of-range, overflowing, and non-numeric ports are rejected like server-based ports
         for (String url : new String[]{"https://evil_x.example:0/p", "https://evil_x.example:65536/p",
-                "https://evil.example:99999999999/p", "https://evil_x.example:84a3/p"}) {
+                "https://evil.example:99999999999/p", "https://evil_x.example:84a3/p",
+                "https://evil_x.example:8-3/p"}) {
             URI parsed = RequestUtil.validateURI(url, provider, PROVIDER_NAME, HASHED_IP);
             String host = RequestUtil.validateHost(parsed, provider, PROVIDER_NAME, HASHED_IP);
             assertStatus(400, () -> RequestUtil.reconstructURI(parsed, host, "https", provider,

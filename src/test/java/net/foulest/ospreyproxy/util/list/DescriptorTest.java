@@ -106,6 +106,9 @@ class DescriptorTest {
                     .contains("%api_key%");
             assertThat(Descriptor.AA419.redact("Timeout for " + leaked))
                     .doesNotContain(environment.getValue());
+            assertThat(Descriptor.AA419.redactUrl(leaked))
+                    .doesNotContain(environment.getValue())
+                    .contains("***");
         } finally {
             setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
         }
@@ -136,6 +139,13 @@ class DescriptorTest {
 
             assertThat(Descriptor.AA419.getAuthHeaderValue()).isNull();
             assertThat(Descriptor.AA419.getResolvedUrls()).isEmpty();
+            assertThat(Descriptor.AA419.redact("https://x.test/ /list")).isEqualTo("https://x.test/ /list");
+            assertThat(Descriptor.AA419.redactUrl("https://x.test/ /list")).isEqualTo("https://x.test/ /list");
+
+            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", "OSPREYPROXY_DESCRIPTOR_UNSET_KEY_TEST");
+
+            assertThat(Descriptor.AA419.redact("https://x.test/list")).isEqualTo("https://x.test/list");
+            assertThat(Descriptor.AA419.redactUrl("https://x.test/list")).isEqualTo("https://x.test/list");
         } finally {
             setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
 

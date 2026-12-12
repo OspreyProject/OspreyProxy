@@ -465,6 +465,64 @@ class ProxyHandlerTest {
     }
 
     @Test
+    void bareHostProvidersReportIpLiteralHostsAsFailedOnBothPaths() throws Exception {
+        HttpServletRequest request = request();
+
+        try (MockedStatic<RequestUtil> requests = mockStatic(RequestUtil.class);
+             MockedStatic<NetworkUtil> network = mockStatic(NetworkUtil.class)) {
+            network.when(() -> NetworkUtil.isIpLiteral(HOST)).thenReturn(true);
+            network.when(() -> NetworkUtil.isIpLiteral("8.8.8.8")).thenReturn(true);
+            Provider bare = baseProvider(mock(Provider.class));
+            when(bare.isStripToBareHost()).thenReturn(true);
+            CloseableHttpClient client = mock(CloseableHttpClient.class);
+            ProxyHandler handler = handler(bare, mock(MetricsService.class), mock(CircuitBreakerService.class), client);
+            validInput(requests, request, bare, "tenant");
+
+            Assertions.assertThat(proxy(handler, request, bare, "tenant").getBody())
+                    .contains("\"result\":\"failed\"");
+            Assertions.assertThat(handler.resolveForCheck(bare,
+                    new PreparedUrl("8.8.8.8", "8.8.8.8", "https://8.8.8.8", false))).isEqualTo(LookupVerdict.FAILED);
+            verifyNoInteractions(client);
+        }
+    }
+
+    @Test
+    void upstreamPermissionIsReturnedWhenTheCallThrowsAndUnexpectedErrorsAreBadGateway() throws Exception {
+        Provider throwing = baseProvider(mock(Provider.class));
+        when(throwing.buildRequestUrl(anyString())).thenThrow(new IllegalStateException("bad template"));
+        CircuitBreakerService circuit = mock(CircuitBreakerService.class);
+        ProxyHandler handler = handler(throwing, mock(MetricsService.class), circuit, mock(CloseableHttpClient.class));
+        Assertions.assertThatThrownBy(() -> upstream(handler, throwing, "target"))
+                .isInstanceOf(IllegalStateException.class);
+        verify(circuit).releasePermission(PROVIDER_NAME);
+
+        Provider provider = baseProvider(mock(Provider.class));
+        CloseableHttpClient client = mock(CloseableHttpClient.class);
+        doThrow(new IllegalStateException("pool shut down"))
+                .when(client).execute(any(ClassicHttpRequest.class), any(HttpClientResponseHandler.class));
+        CircuitBreakerService unexpectedCircuit = mock(CircuitBreakerService.class);
+        Assertions.assertThat(upstream(handler(provider, mock(MetricsService.class), unexpectedCircuit, client),
+                provider, "target").getStatusCode().value()).isEqualTo(502);
+        verify(unexpectedCircuit, never()).recordFailure(anyString(), anyLong(), any());
+        verify(unexpectedCircuit).releasePermission(PROVIDER_NAME);
+
+        // An Error escaping after the outcome was recorded must not also return the permission
+        AbstractProvider caching = baseProvider(mock(AbstractProvider.class));
+        when(caching.interpretAll(any(byte[].class), anyString())).thenReturn(LookupVerdict.ALLOWED);
+        doThrow(new AssertionError("cache bug")).when(caching).putCachedResult(anyString(), any());
+        CloseableHttpClient answering = mock(CloseableHttpClient.class);
+        respond(answering, 200, entity("{}"), null);
+        CircuitBreakerService recordedCircuit = mock(CircuitBreakerService.class);
+        ProxyHandler cachingHandler = handler(caching, mock(MetricsService.class), recordedCircuit, answering);
+        // The reflective helper rethrows only Exceptions, so an Error arrives wrapped
+        Assertions.assertThatThrownBy(() -> upstream(cachingHandler, caching, "target"))
+                .isInstanceOf(InvocationTargetException.class)
+                .hasCauseInstanceOf(AssertionError.class);
+        verify(recordedCircuit).recordSuccess(eq(PROVIDER_NAME), anyLong());
+        verify(recordedCircuit, never()).releasePermission(PROVIDER_NAME);
+    }
+
+    @Test
     void verdictResponseMappingHandlesEveryBooleanAndResultShape() throws Exception {
         Assertions.assertThat(verdict(ResponseEntity.status(429).body("anything"))).isEqualTo(LookupVerdict.RATE_LIMITED);
         Assertions.assertThat(verdict(ResponseEntity.status(500).body("anything"))).isEqualTo(LookupVerdict.FAILED);

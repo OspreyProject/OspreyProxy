@@ -38,6 +38,19 @@ class ScanStoreTest {
     }
 
     @Test
+    void initRetiresPathLevelRecordsAndAZeroPruneLimitDeletesNothing() {
+        JdbcTemplate jdbc = Mockito.mock(JdbcTemplate.class);
+        Mockito.when(jdbc.update(Mockito.startsWith("UPDATE scan_result SET indexable = 0"))).thenReturn(2);
+
+        new ScanStore(jdbc, 0, 4).init();
+        Mockito.verify(jdbc).update(Mockito.startsWith("UPDATE scan_result SET indexable = 0"));
+
+        JdbcTemplate pruned = Mockito.mock(JdbcTemplate.class);
+        new ScanStore(pruned, 1, 0).pruneScheduled();
+        Mockito.verify(pruned, Mockito.never()).update(anyString(), anyLong(), Mockito.anyInt());
+    }
+
+    @Test
     void scheduledPruningLogsWhenItDeletesRecords() {
         JdbcTemplate jdbc = Mockito.mock(JdbcTemplate.class);
         Mockito.when(jdbc.update(anyString(), anyLong(), eq(4))).thenReturn(1);
