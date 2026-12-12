@@ -2,6 +2,7 @@ package net.foulest.ospreyproxy.tenant;
 
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
+import io.github.bucket4j.TimeMeter;
 import org.jspecify.annotations.NonNull;
 
 import java.time.Duration;
@@ -23,6 +24,17 @@ public final class Tenant {
      * @param rate The rate settings for this tenant, including burst and sustained capacities and windows.
      */
     public Tenant(@NonNull String id, @NonNull RateSettings rate) {
+        this(id, rate, TimeMeter.SYSTEM_MILLISECONDS);
+    }
+
+    /**
+     * Constructs a new Tenant whose budget refills against the given clock, so tests can advance time.
+     *
+     * @param id        The opaque tenant id used to tag logs, metrics, and rate-limit keys.
+     * @param rate      The rate settings for this tenant, including burst and sustained capacities and windows.
+     * @param timeMeter The clock the budget refills against; production uses Bucket4j's default millisecond clock.
+     */
+    Tenant(@NonNull String id, @NonNull RateSettings rate, @NonNull TimeMeter timeMeter) {
         this.id = id;
         this.rate = rate;
 
@@ -38,7 +50,7 @@ public final class Tenant {
 
         // One bucket holding both limits, so a request is admitted or refused atomically: a request
         // refused by one limit never spends a token from the other
-        bucket = Bucket.builder().addLimit(burst).addLimit(sustained).build();
+        bucket = Bucket.builder().withCustomTimePrecision(timeMeter).addLimit(burst).addLimit(sustained).build();
     }
 
     /**

@@ -4,8 +4,12 @@
  */
 package net.foulest.ospreyproxy.tenant;
 
+import io.github.bucket4j.TimeMeter;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 class TenantTest {
 
@@ -23,20 +27,37 @@ class TenantTest {
 
     @Test
     void refusedRequestsDoNotSpendTokensFromTheOtherLimit() {
-        // Burst of 1 per minute, sustained of 3 per minute: only one request fits the burst limit
-        Tenant tenant = new Tenant("flooded", new RateSettings(1, 60, 3, 60));
+        // Burst of 1 per second, sustained of 3 per hour: the sustained limit barely refills during the test
+        AtomicLong nanos = new AtomicLong();
+        Tenant tenant = new Tenant("flooded", new RateSettings(1, 1, 3, 3600), clock(nanos));
 
         Assertions.assertThat(tenant.tryConsume()).isTrue();
 
+        // Refused by the burst limit, so none of these may spend the 2 sustained tokens left
         for (int i = 0; i < 100; i++) {
             Assertions.assertThat(tenant.tryConsume()).isFalse();
         }
 
-        // The 100 refused requests must not have drained the sustained budget (2 tokens remain)
-        Tenant sustainedProbe = new Tenant("probe", new RateSettings(10, 60, 3, 60));
-        Assertions.assertThat(sustainedProbe.tryConsume()).isTrue();
-        Assertions.assertThat(sustainedProbe.tryConsume()).isTrue();
-        Assertions.assertThat(sustainedProbe.tryConsume()).isTrue();
-        Assertions.assertThat(sustainedProbe.tryConsume()).isFalse();
+        // Each second refills one burst token; the flooded tenant itself must still spend its 2 sustained tokens
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        Assertions.assertThat(tenant.tryConsume()).as("first sustained token after the flood").isTrue();
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        Assertions.assertThat(tenant.tryConsume()).as("second sustained token after the flood").isTrue();
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        Assertions.assertThat(tenant.tryConsume()).as("sustained budget exhausted").isFalse();
+    }
+
+    private static TimeMeter clock(AtomicLong nanos) {
+        return new TimeMeter() {
+            @Override
+            public long currentTimeNanos() {
+                return nanos.get();
+            }
+
+            @Override
+            public boolean isWallClockBased() {
+                return false;
+            }
+        };
     }
 }
