@@ -21,7 +21,22 @@ class ReportingTestHandlerTest {
         Assertions.assertThat(handler.receive("short", "{}", request(false))).isSameAs(ErrorUtil.RESP_400);
         Assertions.assertThat(handler.receive(TOKEN, "{", request(false))).isSameAs(ErrorUtil.RESP_400);
         Assertions.assertThat(handler.receive(TOKEN, "{} ]},{\"x\":1", request(false))).isSameAs(ErrorUtil.RESP_400);
-        Assertions.assertThat(handler.receive(TOKEN, "x".repeat(262_145), request(false))).isSameAs(ErrorUtil.RESP_400);
+    }
+
+    @Test
+    void receiveCapsTheBodyInUtf8BytesOnOtherwiseValidJson() {
+        ReportingTestHandler handler = handler(10);
+
+        // Valid JSON strings, so only the 262,144-byte cap can reject them
+        String atLimit = "\"" + "x".repeat(262_142) + "\"";
+        Assertions.assertThat(handler.receive(TOKEN, atLimit, request(false)).getStatusCode().value()).isEqualTo(200);
+        Assertions.assertThat(handler.receive(TOKEN, "\"" + "x".repeat(262_143) + "\"", request(false)))
+                .isSameAs(ErrorUtil.RESP_400);
+
+        // Two-byte characters (U+00E9): under the cap in chars, over it in UTF-8 bytes
+        String multibyte = "\"" + String.valueOf((char) 0xE9).repeat(131_072) + "\"";
+        Assertions.assertThat(multibyte.length()).isLessThan(262_144);
+        Assertions.assertThat(handler.receive(TOKEN, multibyte, request(false))).isSameAs(ErrorUtil.RESP_400);
     }
 
     @Test
