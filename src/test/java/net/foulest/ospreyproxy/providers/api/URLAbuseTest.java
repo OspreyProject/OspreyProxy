@@ -84,16 +84,23 @@ class URLAbuseTest {
     }
 
     @Test
-    void interpretReturnsAllowedWhenAttrIsSomethingElse() {
-        Map<String, Object> data = Map.of("attr", "CLEAN");
+    void interpretReturnsAllowedWhenAttrIsNotBlacklisted() {
+        Map<String, Object> data = Map.of("attr", "NOTBLACKLISTED");
         LookupResult result = provider.interpret(bytes(data), "https://example.com");
         Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
     }
 
     @Test
-    void interpretReturnsAllowedWhenAttrIsMissing() {
-        Map<String, Object> data = Map.of();
+    void interpretReturnsFailedWhenAttrIsUnrecognized() {
+        Map<String, Object> data = Map.of("attr", "CLEAN");
         LookupResult result = provider.interpret(bytes(data), "https://example.com");
-        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
+    }
+
+    @Test
+    void interpretReturnsFailedWhenAttrIsMissing() {
+        Map<String, Object> data = Map.of("error", "Internal error");
+        LookupResult result = provider.interpret(bytes(data), "https://example.com");
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
     }
 }

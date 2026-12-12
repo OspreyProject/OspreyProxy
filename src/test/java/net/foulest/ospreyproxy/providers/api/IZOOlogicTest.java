@@ -79,16 +79,24 @@ class IZOOlogicTest {
     }
 
     @Test
-    void interpretReturnsAllowedWhenResultIsSomethingElse() {
-        Map<String, Object> data = Map.of("result", "Clean");
-        LookupResult result = provider.interpret(bytes(data), "https://example.com");
-        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+    void interpretReturnsAllowedForKnownCleanResults() {
+        Assertions.assertThat(provider.interpret(bytes(Map.of("result", "Clean")), "https://example.com"))
+                .isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(provider.interpret(bytes(Map.of("result", "Suspicious-Activity")), "https://example.com"))
+                .isEqualTo(LookupResult.ALLOWED);
     }
 
     @Test
-    void interpretReturnsAllowedWhenResultIsMissing() {
-        Map<String, Object> data = Map.of();
+    void interpretReturnsFailedWhenResultIsUnrecognized() {
+        Map<String, Object> data = Map.of("result", "Phishing");
         LookupResult result = provider.interpret(bytes(data), "https://example.com");
-        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
+    }
+
+    @Test
+    void interpretReturnsFailedWhenResultIsMissing() {
+        Map<String, Object> data = Map.of("error", "Internal error");
+        LookupResult result = provider.interpret(bytes(data), "https://example.com");
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
     }
 }

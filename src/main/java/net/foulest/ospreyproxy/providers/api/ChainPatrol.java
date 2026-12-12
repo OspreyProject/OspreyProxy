@@ -102,10 +102,21 @@ public class ChainPatrol extends AbstractProvider {
             Map<String, Object> data = JacksonUtil.MAPPER.readValue(responseBytes, JacksonUtil.MAP_TYPE_OBJECT);
             Object status = data.get("status");
 
-            if (status instanceof String statusStr && "BLOCKED".equals(statusStr)) {
-                return LookupResult.PHISHING;
+            // Only recognized answers become a verdict; anything else (an error body served with
+            // HTTP 200, a renamed field, a new status) is FAILED, which is never cached as clean
+            if (!(status instanceof String statusStr)) {
+                log.warn("[{}] Response missing or invalid 'status' field", displayName);
+                return LookupResult.FAILED;
             }
-            return LookupResult.ALLOWED;
+
+            return switch (statusStr) {
+                case "BLOCKED" -> LookupResult.PHISHING;
+                case "UNKNOWN", "ALLOWED" -> LookupResult.ALLOWED;
+                default -> {
+                    log.warn("[{}] Unexpected 'status' value: {}", displayName, statusStr);
+                    yield LookupResult.FAILED;
+                }
+            };
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             log.warn("[{}] Failed to interpret response: {} ({})",
                     displayName, e.getMessage(), e.getClass().getName());

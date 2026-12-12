@@ -131,23 +131,31 @@ class ChainPatrolTest {
     }
 
     @Test
-    void interpretReturnsAllowedWhenStatusIsNotBlocked() {
-        Map<String, Object> data = Map.of("status", "ALLOWED");
-        LookupResult result = provider.interpret(bytes(data), "https://example.com");
-        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+    void interpretReturnsAllowedForKnownCleanStatuses() {
+        Assertions.assertThat(provider.interpret(bytes(Map.of("status", "ALLOWED")), "https://example.com"))
+                .isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(provider.interpret(bytes(Map.of("status", "UNKNOWN")), "https://example.com"))
+                .isEqualTo(LookupResult.ALLOWED);
     }
 
     @Test
-    void interpretReturnsAllowedWhenStatusIsNotAString() {
+    void interpretReturnsFailedWhenStatusIsUnrecognized() {
+        Map<String, Object> data = Map.of("status", "QUARANTINED");
+        LookupResult result = provider.interpret(bytes(data), "https://example.com");
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
+    }
+
+    @Test
+    void interpretReturnsFailedWhenStatusIsNotAString() {
         Map<String, Object> data = Map.of("status", 1);
         LookupResult result = provider.interpret(bytes(data), "https://example.com");
-        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
     }
 
     @Test
-    void interpretReturnsAllowedWhenStatusIsMissing() {
-        Map<String, Object> data = Map.of();
+    void interpretReturnsFailedWhenStatusIsMissing() {
+        Map<String, Object> data = Map.of("error", "Internal error");
         LookupResult result = provider.interpret(bytes(data), "https://example.com");
-        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
     }
 }

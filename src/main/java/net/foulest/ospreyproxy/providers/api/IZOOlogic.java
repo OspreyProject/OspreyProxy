@@ -89,7 +89,14 @@ public class IZOOlogic extends AbstractProvider {
             if ("Malicious or Phishing Url".equals(result)) {
                 return LookupResult.MALICIOUS;
             }
-            return LookupResult.ALLOWED;
+
+            // Only recognized clean answers are ALLOWED; a missing or new value is FAILED
+            if ("Clean".equals(result) || "Suspicious-Activity".equals(result)) {
+                return LookupResult.ALLOWED;
+            }
+
+            log.warn("[{}] Unexpected result value: {}", displayName, result);
+            return LookupResult.FAILED;
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             log.warn("[{}] Failed to interpret response: {} ({})",
                     displayName, e.getMessage(), e.getClass().getName());

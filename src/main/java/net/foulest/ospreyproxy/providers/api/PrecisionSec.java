@@ -100,7 +100,14 @@ public class PrecisionSec extends AbstractProvider {
             if ("Malicious".equals(result)) {
                 return LookupResult.MALICIOUS;
             }
-            return LookupResult.ALLOWED;
+
+            // Only the recognized clean answer is ALLOWED; a missing or new value is FAILED
+            if ("No result".equals(result)) {
+                return LookupResult.ALLOWED;
+            }
+
+            log.warn("[{}] Unexpected result value: {}", displayName, result);
+            return LookupResult.FAILED;
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             log.warn("[{}] Failed to interpret response: {} ({})",
                     displayName, e.getMessage(), e.getClass().getName());

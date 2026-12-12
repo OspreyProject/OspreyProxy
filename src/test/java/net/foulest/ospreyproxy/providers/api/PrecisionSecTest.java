@@ -113,16 +113,23 @@ class PrecisionSecTest {
     }
 
     @Test
-    void interpretReturnsAllowedWhenResultIsSomethingElse() {
-        Map<String, Object> data = Map.of("result", "Clean");
+    void interpretReturnsAllowedWhenResultIsNoResult() {
+        Map<String, Object> data = Map.of("result", "No result");
         LookupResult result = provider.interpret(bytes(data), "https://example.com");
         Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
     }
 
     @Test
-    void interpretReturnsAllowedWhenResultIsMissing() {
-        Map<String, Object> data = Map.of();
+    void interpretReturnsFailedWhenResultIsUnrecognized() {
+        Map<String, Object> data = Map.of("result", "Phishing");
         LookupResult result = provider.interpret(bytes(data), "https://example.com");
-        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
+    }
+
+    @Test
+    void interpretReturnsFailedWhenResultIsMissing() {
+        Map<String, Object> data = Map.of("error", "Internal error");
+        LookupResult result = provider.interpret(bytes(data), "https://example.com");
+        Assertions.assertThat(result).isEqualTo(LookupResult.FAILED);
     }
 }
