@@ -140,8 +140,7 @@ public class ResultHandler {
             return json(body);
         }
 
-        boolean fresh = System.currentTimeMillis() - scanRecord.lastScannedAt() < freshnessMillis;
-        return json(toJson(scanRecord, fresh));
+        return json(toJson(scanRecord, isFresh(scanRecord, System.currentTimeMillis())));
     }
 
     /**
@@ -176,9 +175,12 @@ public class ResultHandler {
         List<ScanRecord> records = store.findIndexableSince(sinceMillis, feedLimit);
 
         List<Map<String, Object>> items = new ArrayList<>(records.size());
+        long now = System.currentTimeMillis();
 
+        // The feed returns every indexable record since the given time (all of them when omitted),
+        // so each one reports its own freshness rather than assuming it was just scanned
         for (ScanRecord scanRecord : records) {
-            items.add(toJson(scanRecord, true));
+            items.add(toJson(scanRecord, isFresh(scanRecord, now)));
         }
 
         Map<String, Object> body = LinkedHashMap.newLinkedHashMap(2);
@@ -219,6 +221,17 @@ public class ResultHandler {
             log.warn("[{}] Failed to serialize response: {}", CONTEXT, e.getClass().getName());
             throw new StatusCodeException(ErrorUtil.RESP_500);
         }
+    }
+
+    /**
+     * Checks whether a record was scanned within the freshness window.
+     *
+     * @param scanRecord The stored record.
+     * @param now The current time, in epoch millis.
+     * @return {@code true} if the record is still fresh.
+     */
+    private boolean isFresh(@NonNull ScanRecord scanRecord, long now) {
+        return now - scanRecord.lastScannedAt() < freshnessMillis;
     }
 
     /**

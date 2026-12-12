@@ -76,6 +76,21 @@ class ResultHandlerTest {
     }
 
     @Test
+    void indexFeedReportsWhetherEachRecordIsStillFresh() {
+        ScanStore store = mock(ScanStore.class);
+        ResultHandler handler = new ResultHandler(store, 60, "token", 5, 10, 60);
+        // An omitted since returns every indexable record, including ones scanned long ago
+        when(store.findIndexableSince(0L, 5)).thenReturn(List.of(record("stale.example", 0)));
+
+        Assertions.assertThat(handler.indexFeed("Bearer token", null).getBody())
+                .contains("stale.example", "\"fresh\":false");
+
+        when(store.findIndexableSince(0L, 5)).thenReturn(List.of(record("fresh.example", System.currentTimeMillis())));
+        Assertions.assertThat(handler.indexFeed("Bearer token", null).getBody())
+                .contains("fresh.example", "\"fresh\":true");
+    }
+
+    @Test
     void indexFeedChecksTheSecretBeforeRejectingAMalformedSinceValue() {
         ResultHandler handler = new ResultHandler(mock(ScanStore.class), 60, "token", 5, 10, 60);
 
