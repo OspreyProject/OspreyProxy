@@ -23,11 +23,15 @@ import net.foulest.ospreyproxy.result.LookupResult;
 import net.foulest.ospreyproxy.result.LookupVerdict;
 import org.assertj.core.api.Assertions;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
 
 class AbstractProviderTest {
 
@@ -72,11 +76,16 @@ class AbstractProviderTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static <K, V> Cache<K, V> cacheField(AbstractProvider provider, String fieldName) throws ReflectiveOperationException {
-        Field field = AbstractProvider.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        return (Cache<K, V>) field.get(provider);
+    // One provider's entries in a shared rate-limit cache, addressed by IP as the provider sees them
+    private record ProviderView<V>(Cache<AbstractProvider.RateKey, V> cache, AbstractProvider provider) {
+
+        void put(String ip, V value) {
+            cache.put(new AbstractProvider.RateKey(provider, ip), value);
+        }
+
+        @Nullable V getIfPresent(String ip) {
+            return cache.getIfPresent(new AbstractProvider.RateKey(provider, ip));
+        }
     }
 
     private final TestProvider provider = new TestProvider();
@@ -172,6 +181,49 @@ class AbstractProviderTest {
         Assertions.assertThat(first).isNotNull().isSameAs(second);
     }
 
+    @Test
+    void rateLimitBucketsShareOneCapAcrossProviders() {
+        // Fifteen providers with 20,000 keys each: 300,000 buckets, three times the 100,000 shared cap
+        int providers = 15;
+        int keysPerProvider = 20_000;
+        List<TestProvider> instances = new ArrayList<>();
+        List<Bucket> originals = new ArrayList<>();
+
+        for (int p = 0; p < providers; p++) {
+            TestProvider instance = new TestProvider();
+            instances.add(instance);
+
+            for (int k = 0; k < keysPerProvider; k++) {
+                originals.add(instance.getBurstBucket("shared-cap-" + k));
+            }
+        }
+
+        // Caffeine evicts on its default executor, the common pool; wait for that maintenance to finish
+        ForkJoinPool.commonPool().awaitQuiescence(30, TimeUnit.SECONDS);
+        int retained = 0;
+
+        for (int p = 0; p < providers; p++) {
+            for (int k = 0; k < keysPerProvider; k++) {
+                if (instances.get(p).getBurstBucket("shared-cap-" + k) == originals.get(p * keysPerProvider + k)) {
+                    retained++;
+                }
+            }
+        }
+
+        Assertions.assertThat(retained).isLessThanOrEqualTo(100_000);
+    }
+
+    @Test
+    void rateLimitStateIsKeptApartPerProvider() {
+        TestProvider other = new TestProvider();
+        provider.blockBurst("separate.example");
+
+        Assertions.assertThat(provider.isBurstBlocked("separate.example")).isTrue();
+        Assertions.assertThat(other.isBurstBlocked("separate.example")).isFalse();
+        Assertions.assertThat(other.getBurstBucket("separate.example"))
+                .isNotSameAs(provider.getBurstBucket("separate.example"));
+    }
+
     // --- isBurstBlocked ---
 
     @Test
@@ -194,7 +246,7 @@ class AbstractProviderTest {
 
     @Test
     void isBurstBlockedReturnsFalseWhenBlockHasExpired() throws ReflectiveOperationException {
-        Cache<String, Instant> cache = cacheField(provider, "burstBlockedCache");
+        ProviderView<Instant> cache = new ProviderView<>(AbstractProvider.BURST_BLOCKED, provider);
         cache.put("expired.example", Instant.now().minusSeconds(10));
         Assertions.assertThat(provider.isBurstBlocked("expired.example")).isFalse();
     }
@@ -221,7 +273,7 @@ class AbstractProviderTest {
 
     @Test
     void isSustainedBlockedReturnsFalseWhenBlockHasExpired() throws ReflectiveOperationException {
-        Cache<String, Instant> cache = cacheField(provider, "sustainedBlockedCache");
+        ProviderView<Instant> cache = new ProviderView<>(AbstractProvider.SUSTAINED_BLOCKED, provider);
         cache.put("expired.example", Instant.now().minusSeconds(10));
         Assertions.assertThat(provider.isSustainedBlocked("expired.example")).isFalse();
     }
@@ -248,7 +300,7 @@ class AbstractProviderTest {
 
     @Test
     void isInvalidRequestBlockedReturnsFalseWhenBlockHasExpired() throws ReflectiveOperationException {
-        Cache<String, Instant> cache = cacheField(provider, "invalidRequestBlockedCache");
+        ProviderView<Instant> cache = new ProviderView<>(AbstractProvider.INVALID_REQUEST_BLOCKED, provider);
         cache.put("expired.example", Instant.now().minusSeconds(10));
         Assertions.assertThat(provider.isInvalidRequestBlocked("expired.example")).isFalse();
     }
@@ -259,7 +311,7 @@ class AbstractProviderTest {
     void blockBurstDoesNothingWhenRateLimitingDisabled() throws ReflectiveOperationException {
         RateLimitDisabledProvider disabled = new RateLimitDisabledProvider();
         disabled.blockBurst("1.2.3.4");
-        Cache<String, Integer> violations = cacheField(disabled, "burstViolationCount");
+        ProviderView<Integer> violations = new ProviderView<>(AbstractProvider.BURST_VIOLATIONS, disabled);
         Assertions.assertThat(violations.getIfPresent("1.2.3.4")).isNull();
     }
 
@@ -268,7 +320,7 @@ class AbstractProviderTest {
         Bucket original = provider.getBurstBucket("violator.example");
         provider.blockBurst("violator.example");
 
-        Cache<String, Integer> violations = cacheField(provider, "burstViolationCount");
+        ProviderView<Integer> violations = new ProviderView<>(AbstractProvider.BURST_VIOLATIONS, provider);
         Assertions.assertThat(violations.getIfPresent("violator.example")).isEqualTo(1);
         Assertions.assertThat(provider.getBurstBucket("violator.example")).isNotSameAs(original);
     }
@@ -279,7 +331,7 @@ class AbstractProviderTest {
             provider.blockBurst("repeat-violator.example");
         }
 
-        Cache<String, Instant> blocked = cacheField(provider, "burstBlockedCache");
+        ProviderView<Instant> blocked = new ProviderView<>(AbstractProvider.BURST_BLOCKED, provider);
         Instant unblockTime = blocked.getIfPresent("repeat-violator.example");
         Assertions.assertThat(unblockTime).isNotNull();
 
@@ -293,7 +345,7 @@ class AbstractProviderTest {
             provider.blockBurst("persistent-violator.example");
         }
 
-        Cache<String, Instant> blocked = cacheField(provider, "burstBlockedCache");
+        ProviderView<Instant> blocked = new ProviderView<>(AbstractProvider.BURST_BLOCKED, provider);
         Instant unblockTime = blocked.getIfPresent("persistent-violator.example");
         Assertions.assertThat(unblockTime).isNotNull();
         Assertions.assertThat(Duration.between(Instant.now(), unblockTime).getSeconds()).isBetween(3590L, 3600L);
@@ -305,7 +357,7 @@ class AbstractProviderTest {
     void blockSustainedDoesNothingWhenRateLimitingDisabled() throws ReflectiveOperationException {
         RateLimitDisabledProvider disabled = new RateLimitDisabledProvider();
         disabled.blockSustained("1.2.3.4");
-        Cache<String, Integer> violations = cacheField(disabled, "sustainedViolationCount");
+        ProviderView<Integer> violations = new ProviderView<>(AbstractProvider.SUSTAINED_VIOLATIONS, disabled);
         Assertions.assertThat(violations.getIfPresent("1.2.3.4")).isNull();
     }
 
@@ -314,7 +366,7 @@ class AbstractProviderTest {
         Bucket original = provider.getSustainedBucket("violator.example");
         provider.blockSustained("violator.example");
 
-        Cache<String, Integer> violations = cacheField(provider, "sustainedViolationCount");
+        ProviderView<Integer> violations = new ProviderView<>(AbstractProvider.SUSTAINED_VIOLATIONS, provider);
         Assertions.assertThat(violations.getIfPresent("violator.example")).isEqualTo(1);
         Assertions.assertThat(provider.getSustainedBucket("violator.example")).isNotSameAs(original);
     }
@@ -325,7 +377,7 @@ class AbstractProviderTest {
             provider.blockSustained("persistent-violator.example");
         }
 
-        Cache<String, Instant> blocked = cacheField(provider, "sustainedBlockedCache");
+        ProviderView<Instant> blocked = new ProviderView<>(AbstractProvider.SUSTAINED_BLOCKED, provider);
         Instant unblockTime = blocked.getIfPresent("persistent-violator.example");
         Assertions.assertThat(unblockTime).isNotNull();
         Assertions.assertThat(Duration.between(Instant.now(), unblockTime).getSeconds()).isBetween(3590L, 3600L);
@@ -337,7 +389,7 @@ class AbstractProviderTest {
             provider.blockSustained("repeat-violator.example");
         }
 
-        Cache<String, Instant> blocked = cacheField(provider, "sustainedBlockedCache");
+        ProviderView<Instant> blocked = new ProviderView<>(AbstractProvider.SUSTAINED_BLOCKED, provider);
         Instant unblockTime = blocked.getIfPresent("repeat-violator.example");
         Assertions.assertThat(unblockTime).isNotNull();
 
@@ -351,7 +403,7 @@ class AbstractProviderTest {
     void blockInvalidRequestDoesNothingWhenAbuseLimitingDisabled() throws ReflectiveOperationException {
         AbuseLimitDisabledProvider disabled = new AbuseLimitDisabledProvider();
         disabled.blockInvalidRequest("1.2.3.4");
-        Cache<String, Integer> violations = cacheField(disabled, "invalidRequestViolationCount");
+        ProviderView<Integer> violations = new ProviderView<>(AbstractProvider.INVALID_REQUEST_VIOLATIONS, disabled);
         Assertions.assertThat(violations.getIfPresent("1.2.3.4")).isNull();
     }
 
@@ -360,7 +412,7 @@ class AbstractProviderTest {
         Bucket original = provider.getInvalidRequestBucket("violator.example");
         provider.blockInvalidRequest("violator.example");
 
-        Cache<String, Integer> violations = cacheField(provider, "invalidRequestViolationCount");
+        ProviderView<Integer> violations = new ProviderView<>(AbstractProvider.INVALID_REQUEST_VIOLATIONS, provider);
         Assertions.assertThat(violations.getIfPresent("violator.example")).isEqualTo(1);
         Assertions.assertThat(provider.getInvalidRequestBucket("violator.example")).isNotSameAs(original);
     }
@@ -371,7 +423,7 @@ class AbstractProviderTest {
             provider.blockInvalidRequest("repeat-violator.example");
         }
 
-        Cache<String, Instant> blocked = cacheField(provider, "invalidRequestBlockedCache");
+        ProviderView<Instant> blocked = new ProviderView<>(AbstractProvider.INVALID_REQUEST_BLOCKED, provider);
         Instant unblockTime = blocked.getIfPresent("repeat-violator.example");
         Assertions.assertThat(unblockTime).isNotNull();
 

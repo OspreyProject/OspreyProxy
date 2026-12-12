@@ -38,52 +38,28 @@ public abstract class AbstractProvider implements Provider {
 
     private static final long MAX_BLOCK_SECONDS = 3600L;
     private static final int MAX_BLOCK_DOUBLINGS = 12;
-    private static final int RATE_LIMIT_CACHE_MAX_SIZE = 20_000;
+    private static final int RATE_LIMIT_CACHE_MAX_SIZE = 100_000;
     private static final int VIOLATOR_ID_CACHE_MAX_SIZE = 5_000;
     private static final int ALLOWED_RESULT_CACHE_MAX_SIZE = 25_000;
     private static final int BLOCKED_RESULT_CACHE_MAX_SIZE = 5_000;
 
+    // Rate-limit state is shared by every provider and keyed by (provider, IP), so its total size is
+    // capped once rather than once per provider bean, while each provider still sees only its own entries.
+
     // Caches for storing buckets per IP address
-    private final Cache<String, Bucket> burstBucketCache = Caffeine.newBuilder()
-            .expireAfterAccess(Duration.ofHours(1))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
-    private final Cache<String, Bucket> sustainedBucketCache = Caffeine.newBuilder()
-            .expireAfterAccess(Duration.ofHours(1))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
-    private final Cache<String, Bucket> invalidRequestBucketCache = Caffeine.newBuilder()
-            .expireAfterAccess(Duration.ofHours(1))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
+    static final Cache<RateKey, Bucket> BURST_BUCKETS = expireAfterAccess(Duration.ofHours(1));
+    static final Cache<RateKey, Bucket> SUSTAINED_BUCKETS = expireAfterAccess(Duration.ofHours(1));
+    static final Cache<RateKey, Bucket> INVALID_REQUEST_BUCKETS = expireAfterAccess(Duration.ofHours(1));
 
     // Caches for tracking temporarily blocked IPs
-    private final Cache<String, Instant> burstBlockedCache = Caffeine.newBuilder()
-            .expireAfterWrite(Duration.ofHours(1))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
-    private final Cache<String, Instant> sustainedBlockedCache = Caffeine.newBuilder()
-            .expireAfterWrite(Duration.ofHours(2))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
-    private final Cache<String, Instant> invalidRequestBlockedCache = Caffeine.newBuilder()
-            .expireAfterWrite(Duration.ofHours(2))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
+    static final Cache<RateKey, Instant> BURST_BLOCKED = expireAfterWrite(Duration.ofHours(1));
+    static final Cache<RateKey, Instant> SUSTAINED_BLOCKED = expireAfterWrite(Duration.ofHours(2));
+    static final Cache<RateKey, Instant> INVALID_REQUEST_BLOCKED = expireAfterWrite(Duration.ofHours(2));
 
     // Caches for counting violations to implement exponential backoff blocking
-    private final Cache<String, Integer> burstViolationCount = Caffeine.newBuilder()
-            .expireAfterAccess(Duration.ofHours(24))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
-    private final Cache<String, Integer> sustainedViolationCount = Caffeine.newBuilder()
-            .expireAfterAccess(Duration.ofHours(24))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
-    private final Cache<String, Integer> invalidRequestViolationCount = Caffeine.newBuilder()
-            .expireAfterAccess(Duration.ofHours(24))
-            .maximumSize(RATE_LIMIT_CACHE_MAX_SIZE)
-            .build();
+    static final Cache<RateKey, Integer> BURST_VIOLATIONS = expireAfterAccess(Duration.ofHours(24));
+    static final Cache<RateKey, Integer> SUSTAINED_VIOLATIONS = expireAfterAccess(Duration.ofHours(24));
+    static final Cache<RateKey, Integer> INVALID_REQUEST_VIOLATIONS = expireAfterAccess(Duration.ofHours(24));
 
     // Assigns a stable, session-scoped numeric ID to each violating IP for log correlation
     // without logging the hashed IP itself. Resets on restart.
@@ -107,8 +83,30 @@ public abstract class AbstractProvider implements Provider {
     private final Duration sustainedBlockDuration;
     private final Duration invalidRequestBlockDuration;
 
+    /**
+     * Key for the shared rate-limit caches: one provider's state for one (hashed) client IP.
+     * Providers are compared by identity, since none overrides {@code equals}.
+     *
+     * @param provider The provider the state belongs to.
+     * @param ip The hashed client IP.
+     */
+    record RateKey(@NonNull AbstractProvider provider, @NonNull String ip) {
+    }
+
     protected AbstractProvider() {
         this(Duration.ofHours(1), Duration.ofMinutes(15));
+    }
+
+    private static <V> @NonNull Cache<RateKey, V> expireAfterAccess(@NonNull Duration ttl) {
+        return Caffeine.newBuilder().expireAfterAccess(ttl).maximumSize(RATE_LIMIT_CACHE_MAX_SIZE).build();
+    }
+
+    private static <V> @NonNull Cache<RateKey, V> expireAfterWrite(@NonNull Duration ttl) {
+        return Caffeine.newBuilder().expireAfterWrite(ttl).maximumSize(RATE_LIMIT_CACHE_MAX_SIZE).build();
+    }
+
+    private @NonNull RateKey key(@NonNull String ip) {
+        return new RateKey(this, ip);
     }
 
     /**
@@ -284,19 +282,19 @@ public abstract class AbstractProvider implements Provider {
     @Override
     @SuppressWarnings("NestedMethodCall")
     public @NonNull Bucket getBurstBucket(@NonNull String ip) {
-        return burstBucketCache.get(ip, s -> Bucket.builder().addLimit(burstBandwidth).build());
+        return BURST_BUCKETS.get(key(ip), s -> Bucket.builder().addLimit(burstBandwidth).build());
     }
 
     @Override
     @SuppressWarnings("NestedMethodCall")
     public @NonNull Bucket getSustainedBucket(@NonNull String ip) {
-        return sustainedBucketCache.get(ip, s -> Bucket.builder().addLimit(sustainedBandwidth).build());
+        return SUSTAINED_BUCKETS.get(key(ip), s -> Bucket.builder().addLimit(sustainedBandwidth).build());
     }
 
     @Override
     @SuppressWarnings("NestedMethodCall")
     public @NonNull Bucket getInvalidRequestBucket(@NonNull String ip) {
-        return invalidRequestBucketCache.get(ip, s -> Bucket.builder().addLimit(invalidRequestBandwidth).build());
+        return INVALID_REQUEST_BUCKETS.get(key(ip), s -> Bucket.builder().addLimit(invalidRequestBandwidth).build());
     }
 
     @Override
@@ -305,7 +303,7 @@ public abstract class AbstractProvider implements Provider {
             return false;
         }
 
-        Instant unblockTime = burstBlockedCache.getIfPresent(ip);
+        Instant unblockTime = BURST_BLOCKED.getIfPresent(key(ip));
         return unblockTime != null && Instant.now().isBefore(unblockTime);
     }
 
@@ -315,7 +313,7 @@ public abstract class AbstractProvider implements Provider {
             return false;
         }
 
-        Instant unblockTime = sustainedBlockedCache.getIfPresent(ip);
+        Instant unblockTime = SUSTAINED_BLOCKED.getIfPresent(key(ip));
         return unblockTime != null && Instant.now().isBefore(unblockTime);
     }
 
@@ -325,7 +323,7 @@ public abstract class AbstractProvider implements Provider {
             return false;
         }
 
-        Instant unblockTime = invalidRequestBlockedCache.getIfPresent(ip);
+        Instant unblockTime = INVALID_REQUEST_BLOCKED.getIfPresent(key(ip));
         return unblockTime != null && Instant.now().isBefore(unblockTime);
     }
 
@@ -336,11 +334,11 @@ public abstract class AbstractProvider implements Provider {
             return;
         }
 
-        int violations = burstViolationCount.asMap().merge(ip, 1, Integer::sum);
+        int violations = BURST_VIOLATIONS.asMap().merge(key(ip), 1, Integer::sum);
         long blockSeconds = escalatedBlockSeconds(burstBlockDuration, violations);
 
-        burstBlockedCache.put(ip, Instant.now().plusSeconds(blockSeconds));
-        burstBucketCache.invalidate(ip);
+        BURST_BLOCKED.put(key(ip), Instant.now().plusSeconds(blockSeconds));
+        BURST_BUCKETS.invalidate(key(ip));
     }
 
     @Override
@@ -350,11 +348,11 @@ public abstract class AbstractProvider implements Provider {
             return;
         }
 
-        int violations = sustainedViolationCount.asMap().merge(ip, 1, Integer::sum);
+        int violations = SUSTAINED_VIOLATIONS.asMap().merge(key(ip), 1, Integer::sum);
         long blockSeconds = escalatedBlockSeconds(sustainedBlockDuration, violations);
 
-        sustainedBlockedCache.put(ip, Instant.now().plusSeconds(blockSeconds));
-        sustainedBucketCache.invalidate(ip);
+        SUSTAINED_BLOCKED.put(key(ip), Instant.now().plusSeconds(blockSeconds));
+        SUSTAINED_BUCKETS.invalidate(key(ip));
     }
 
     @Override
@@ -364,11 +362,11 @@ public abstract class AbstractProvider implements Provider {
             return;
         }
 
-        int violations = invalidRequestViolationCount.asMap().merge(ip, 1, Integer::sum);
+        int violations = INVALID_REQUEST_VIOLATIONS.asMap().merge(key(ip), 1, Integer::sum);
         long blockSeconds = escalatedBlockSeconds(invalidRequestBlockDuration, violations);
 
-        invalidRequestBlockedCache.put(ip, Instant.now().plusSeconds(blockSeconds));
-        invalidRequestBucketCache.invalidate(ip);
+        INVALID_REQUEST_BLOCKED.put(key(ip), Instant.now().plusSeconds(blockSeconds));
+        INVALID_REQUEST_BUCKETS.invalidate(key(ip));
     }
 
     /**
