@@ -1,6 +1,8 @@
 package net.foulest.ospreyproxy.handlers;
 
+import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.http.HttpServletRequest;
+import net.foulest.ospreyproxy.TestHttpServer;
 import net.foulest.ospreyproxy.exceptions.StatusCodeException;
 import net.foulest.ospreyproxy.providers.Provider;
 import net.foulest.ospreyproxy.result.LookupResult;
@@ -25,6 +27,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -199,6 +202,23 @@ class CheckHandlerTest {
     }
 
     @Test
+    void turnstileVerificationSlowerThanTheConfiguredTimeoutIsRejected() throws Exception {
+        // Siteverify would succeed, but only after the configured one-second timeout has passed
+        HttpServer server = TestHttpServer.start(TestHttpServer.respondAfter(2500, 200, "{\"success\":true}"));
+
+        try {
+            CheckHandler handler = new CheckHandler(mock(ProxyHandler.class), List.of(), storeProvider(null), 60,
+                    true, "secret", TestHttpServer.url(server), 1, 5, 20, 40, 3600, 12);
+
+            Assertions.assertThatThrownBy(() -> handler.check(new CheckRequest("example.com", "token", false), request()))
+                    .isInstanceOfSatisfying(StatusCodeException.class,
+                            e -> Assertions.assertThat(e.getStatus().getStatusCode().value()).isEqualTo(403));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void checkFailsClosedWhenTurnstileIsEnabledWithoutASecret() {
         ObjectProvider<ScanStore> storeProvider = mock(ObjectProvider.class);
         when(storeProvider.getIfAvailable()).thenReturn(null);
@@ -215,7 +235,7 @@ class CheckHandlerTest {
     void checkAppliesTheSustainedRateLimitAfterTheBurstLimitPasses() {
         ObjectProvider<ScanStore> storeProvider = storeProvider(null);
         CheckHandler handler = new CheckHandler(mock(ProxyHandler.class), List.of(), storeProvider, 60,
-                false, "", "http://unused", 2, 3600, 1, 3600, 1, mock(HttpClient.class));
+                false, "", "http://unused", 5, 2, 3600, 1, 3600, 1, mock(HttpClient.class));
         HttpServletRequest request = request();
         handler.check(new CheckRequest("example.com", null, false), request);
 
@@ -244,6 +264,7 @@ class CheckHandlerTest {
         verify(client).send(sent.capture(), any(HttpResponse.BodyHandler.class));
         Assertions.assertThat(sent.getValue().bodyPublisher().orElseThrow().contentLength())
                 .isEqualTo("secret=secret&response=captcha&remoteip=2001%3Adb8%3A%3A1".length());
+        Assertions.assertThat(sent.getValue().timeout()).contains(Duration.ofSeconds(7));
         when(request.getHeader("X-Real-IP")).thenReturn("not-an-ip");
         Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
                 new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
@@ -505,7 +526,7 @@ class CheckHandlerTest {
                                         long deadlineSeconds) {
         ObjectProvider<ScanStore> storeProvider = storeProvider(store);
         return new CheckHandler(proxy, providers, storeProvider, 60, turnstileEnabled, turnstileSecret, "http://unused",
-                capacity, 3600, 100, 3600, deadlineSeconds, client);
+                7, capacity, 3600, 100, 3600, deadlineSeconds, client);
     }
 
     @SuppressWarnings("unchecked")

@@ -4,6 +4,8 @@
  */
 package net.foulest.ospreyproxy.services;
 
+import com.sun.net.httpserver.HttpServer;
+import net.foulest.ospreyproxy.TestHttpServer;
 import net.foulest.ospreyproxy.store.ScanRecord;
 import net.foulest.ospreyproxy.store.ScanStore;
 import org.junit.jupiter.api.AfterEach;
@@ -32,6 +34,22 @@ class IndexingServiceTest {
     @AfterEach
     void clearInterruptedStatus() {
         Thread.interrupted();
+    }
+
+    @Test
+    void configuredTimeoutBoundsTheWholeSubmission() throws Exception {
+        ScanStore store = Mockito.mock(ScanStore.class);
+        Mockito.when(store.findUnpublished(10)).thenReturn(List.of(RECORD));
+        // The endpoint answers 200, but only after the configured one-second timeout has passed
+        HttpServer server = TestHttpServer.start(TestHttpServer.respondAfter(2500, 200, ""));
+
+        try {
+            new IndexingService(store, "key", "", TestHttpServer.url(server), "", 10, 1).publish();
+        } finally {
+            server.stop(0);
+        }
+
+        Mockito.verify(store, Mockito.never()).markPublished(anyList(), anyLong());
     }
 
     @Test

@@ -59,6 +59,7 @@ public class IndexingService {
     private final String submitUrl;
     private final String testHost;
     private final int batchLimit;
+    private final Duration timeout;
     private final HttpClient client;
 
     /**
@@ -87,13 +88,14 @@ public class IndexingService {
         this.submitUrl = submitUrl;
         this.testHost = testHost.trim().toLowerCase(Locale.ROOT);
         this.batchLimit = batchLimit;
+        timeout = Duration.ofSeconds(timeoutSeconds);
 
         if (!this.testHost.isBlank()) {
             log.warn("[indexing] Testing mode active: only submitting URLs for host {}", this.testHost);
         }
 
         client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(timeoutSeconds))
+                .connectTimeout(timeout)
                 .build();
     }
 
@@ -154,7 +156,7 @@ public class IndexingService {
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(submitUrl))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(timeout)
                     .header("Content-Type", "application/json; charset=utf-8")
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();

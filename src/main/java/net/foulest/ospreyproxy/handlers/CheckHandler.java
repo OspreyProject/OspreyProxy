@@ -111,6 +111,7 @@ public class CheckHandler {
     private final boolean turnstileEnabled;
     private final String turnstileSecret;
     private final String turnstileVerifyUrl;
+    private final Duration turnstileTimeout;
     private final HttpClient turnstileClient;
 
     // Per-IP rate-limit definitions and a global limiter shared across all callers
@@ -162,7 +163,7 @@ public class CheckHandler {
                         @Value("${osprey.check.rate.sustained-window-seconds:3600}") long sustainedWindowSeconds,
                         @Value("${osprey.check.deadline-seconds:12}") long deadlineSeconds) {
         this(proxyHandler, providers, storeProvider, freshnessSeconds, turnstileEnabled, turnstileSecret,
-                turnstileVerifyUrl, burstCapacity, burstWindowSeconds, sustainedCapacity,
+                turnstileVerifyUrl, turnstileTimeoutSeconds, burstCapacity, burstWindowSeconds, sustainedCapacity,
                 sustainedWindowSeconds, deadlineSeconds, HttpClient.newBuilder()
                         .connectTimeout(Duration.ofSeconds(turnstileTimeoutSeconds))
                         .build());
@@ -175,6 +176,7 @@ public class CheckHandler {
                  boolean turnstileEnabled,
                  @NonNull String turnstileSecret,
                  @NonNull String turnstileVerifyUrl,
+                 long turnstileTimeoutSeconds,
                  long burstCapacity,
                  long burstWindowSeconds,
                  long sustainedCapacity,
@@ -189,6 +191,7 @@ public class CheckHandler {
         this.turnstileEnabled = turnstileEnabled;
         this.turnstileSecret = turnstileSecret;
         this.turnstileVerifyUrl = turnstileVerifyUrl;
+        turnstileTimeout = Duration.ofSeconds(turnstileTimeoutSeconds);
         this.turnstileClient = turnstileClient;
 
         burstBandwidth = Bandwidth.builder()
@@ -583,7 +586,7 @@ public class CheckHandler {
 
             HttpRequest httpRequest = HttpRequest.newBuilder()
                     .uri(URI.create(turnstileVerifyUrl))
-                    .timeout(Duration.ofSeconds(5))
+                    .timeout(turnstileTimeout)
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(form.toString()))
                     .build();

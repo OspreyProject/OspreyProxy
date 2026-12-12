@@ -1,8 +1,10 @@
 package net.foulest.ospreyproxy.handlers;
 
+import com.sun.net.httpserver.HttpServer;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.servlet.http.HttpServletRequest;
+import net.foulest.ospreyproxy.TestHttpServer;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -384,7 +386,7 @@ class ContactHandlerTest {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(1));
         ContactHandler handler = new ContactHandler(mock(JdbcTemplate.class), provider, "from@example.com",
-                "to@example.com", "https://site.example", false, "", "http://unused", 1, 1,
+                "to@example.com", "https://site.example", false, "", "http://unused", 5, 1, 1,
                 mock(HttpClient.class), executor);
         invokeOn(handler, "sendVerificationEmail", new Class[]{String.class, String.class},
                 "to@example.com", "token");
@@ -545,6 +547,26 @@ class ContactHandlerTest {
         verify(jdbc).update(contains("SET verified_at = 0, token_hash = ?"), any(Object[].class));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void turnstileVerificationSlowerThanTheConfiguredTimeoutIsRejected() throws Exception {
+        // Siteverify would succeed, but only after the configured one-second timeout has passed
+        HttpServer server = TestHttpServer.start(TestHttpServer.respondAfter(2500, 200, "{\"success\":true}"));
+
+        try {
+            JavaMailSender sender = mailSender();
+            ObjectProvider<JavaMailSender> senderProvider = mock(ObjectProvider.class);
+            when(senderProvider.getIfAvailable()).thenReturn(sender);
+            ContactHandler handler = new ContactHandler(mock(JdbcTemplate.class), senderProvider,
+                    "from@example.com", "support@example.com", "https://osprey.ac", true, "secret",
+                    TestHttpServer.url(server), 1, 5, 900);
+
+            assertThat(handler.submit(validSubmission(), request()).getStatusCode().value()).isEqualTo(403);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static Map<String, Object> validSubmission() {
         return Map.of("category", "general", "name", "Ada", "email", "ada@example.com",
                 "message", "This is a complete message.", "token", "ignored");
@@ -577,7 +599,7 @@ class ContactHandlerTest {
         ObjectProvider<JavaMailSender> senderProvider = mock(ObjectProvider.class);
         when(senderProvider.getIfAvailable()).thenReturn(sender);
         return new ContactHandler(jdbc, senderProvider, "from@example.com", "support@example.com",
-                "https://osprey.ac", turnstileEnabled, turnstileSecret, "http://unused", 2, 3600,
+                "https://osprey.ac", turnstileEnabled, turnstileSecret, "http://unused", 7, 2, 3600,
                 client, executor);
     }
 

@@ -125,6 +125,7 @@ public class ContactHandler {
     private final boolean turnstileEnabled;
     private final String turnstileSecret;
     private final String turnstileVerifyUrl;
+    private final Duration turnstileTimeout;
     private final HttpClient turnstileClient;
 
     private final Bandwidth submitBandwidth;
@@ -182,7 +183,7 @@ public class ContactHandler {
                           @Value("${osprey.contact.rate.capacity:5}") long submitCapacity,
                           @Value("${osprey.contact.rate.window-seconds:900}") long submitWindowSeconds) {
         this(scanJdbcTemplate, senderProvider, fromAddress, supportAddress, siteOrigin, turnstileEnabled,
-                turnstileSecret, turnstileVerifyUrl, submitCapacity, submitWindowSeconds,
+                turnstileSecret, turnstileVerifyUrl, turnstileTimeoutSeconds, submitCapacity, submitWindowSeconds,
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(turnstileTimeoutSeconds)).build(),
                 new ThreadPoolExecutor(
                         1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -199,6 +200,7 @@ public class ContactHandler {
                    boolean turnstileEnabled,
                    @NonNull String turnstileSecret,
                    @NonNull String turnstileVerifyUrl,
+                   long turnstileTimeoutSeconds,
                    long submitCapacity,
                    long submitWindowSeconds,
                    @NonNull HttpClient turnstileClient,
@@ -212,6 +214,7 @@ public class ContactHandler {
         this.turnstileEnabled = turnstileEnabled;
         this.turnstileSecret = turnstileSecret;
         this.turnstileVerifyUrl = turnstileVerifyUrl;
+        turnstileTimeout = Duration.ofSeconds(turnstileTimeoutSeconds);
         this.turnstileClient = turnstileClient;
         this.mailExecutor = mailExecutor;
 
@@ -499,7 +502,7 @@ public class ContactHandler {
 
             HttpRequest httpRequest = HttpRequest.newBuilder()
                     .uri(URI.create(turnstileVerifyUrl))
-                    .timeout(Duration.ofSeconds(5))
+                    .timeout(turnstileTimeout)
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(form.toString()))
                     .build();
