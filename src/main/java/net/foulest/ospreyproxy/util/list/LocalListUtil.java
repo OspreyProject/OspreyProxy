@@ -275,11 +275,7 @@ public final class LocalListUtil {
         boolean hasPath = !rawPath.isEmpty() && !"/".equals(rawPath);
 
         if (hasPath) {
-            String path = rawPath.toLowerCase(Locale.ROOT);
-
-            while (!path.isEmpty() && path.charAt(path.length() - 1) == '/') {
-                path = path.substring(0, path.length() - 1);
-            }
+            String path = RequestUtil.stripTrailing(rawPath.toLowerCase(Locale.ROOT), '/', 0);
 
             // Honor the query-retention exclusions: for host/path combos whose query identifies the
             // resource, the retained parameters are part of the stored key, so match the exact
@@ -1006,9 +1002,7 @@ public final class LocalListUtil {
         }
 
         // Strip trailing slashes
-        while (!normalized.isEmpty() && normalized.charAt(normalized.length() - 1) == '/') {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
+        normalized = RequestUtil.stripTrailing(normalized, '/', 0);
 
         if (normalized.isEmpty() || normalized.contains(" ") || normalized.contains("\\")) {
             return null;
@@ -1095,11 +1089,7 @@ public final class LocalListUtil {
             return normalizeHostnameEntry(host);
         }
 
-        String path = rawPath.toLowerCase(Locale.ROOT);
-
-        while (!path.isEmpty() && path.charAt(path.length() - 1) == '/') {
-            path = path.substring(0, path.length() - 1);
-        }
+        String path = RequestUtil.stripTrailing(rawPath.toLowerCase(Locale.ROOT), '/', 0);
 
         // Preserve the query for host/path combos in the retention exclusions so a list entry keyed
         // by its query (e.g. an adurl redirect) is stored as host+path+query rather than collapsing
@@ -1115,15 +1105,8 @@ public final class LocalListUtil {
      * @return The normalized hostname, or {@code null} if the entry is invalid.
      */
     private static @Nullable String normalizeHostnameEntry(@NonNull String entry) {
-        String normalized = entry.strip().toLowerCase(Locale.ROOT);
-
-        while (!normalized.isEmpty() && normalized.charAt(0) == '.') {
-            normalized = normalized.substring(1);
-        }
-
-        while (!normalized.isEmpty() && normalized.charAt(normalized.length() - 1) == '.') {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
+        String normalized = RequestUtil.stripTrailing(
+                RequestUtil.stripLeading(entry.strip().toLowerCase(Locale.ROOT), '.'), '.', 0);
 
         if (normalized.startsWith("www.")) {
             normalized = normalized.substring(4);

@@ -549,15 +549,8 @@ public final class RequestUtil {
             host = host.substring(1, host.length() - 1);
         }
 
-        // Removes leading dot(s)
-        while (!host.isBlank() && host.charAt(0) == '.') {
-            host = host.substring(1);
-        }
-
-        // Removes trailing dot(s)
-        while (!host.isBlank() && host.charAt(host.length() - 1) == '.') {
-            host = host.substring(0, host.length() - 1);
-        }
+        // Removes leading and trailing dot(s)
+        host = stripTrailing(stripLeading(host, '.'), '.', 0);
 
         // Rejects hosts that are empty after normalization
         if (host.isBlank()) {
@@ -698,6 +691,41 @@ public final class RequestUtil {
                                                                   String message) {
         RateLimitUtil.rejectInvalidRequest(provider, hashedIp, providerName, message);
         return new StatusCodeException(ErrorUtil.RESP_400);
+    }
+
+    /**
+     * Removes every leading occurrence of a character with a single copy, so a long run costs linear
+     * time instead of one copy per removed character.
+     *
+     * @param value The string to strip.
+     * @param c The character to remove from the start.
+     * @return The string without its leading run of {@code c}.
+     */
+    public static @NonNull String stripLeading(@NonNull String value, char c) {
+        int start = 0;
+
+        while (start < value.length() && value.charAt(start) == c) {
+            start++;
+        }
+        return value.substring(start);
+    }
+
+    /**
+     * Removes trailing occurrences of a character with a single copy, keeping at least
+     * {@code minLength} characters (so a path of slashes can keep its root {@code "/"}).
+     *
+     * @param value The string to strip.
+     * @param c The character to remove from the end.
+     * @param minLength The length the result is never shortened below.
+     * @return The string without its trailing run of {@code c}, down to {@code minLength} characters.
+     */
+    public static @NonNull String stripTrailing(@NonNull String value, char c, int minLength) {
+        int end = value.length();
+
+        while (end > minLength && value.charAt(end - 1) == c) {
+            end--;
+        }
+        return value.substring(0, end);
     }
 
     /**

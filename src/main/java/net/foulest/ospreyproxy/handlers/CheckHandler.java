@@ -761,9 +761,7 @@ public class CheckHandler {
         }
 
         // Strip trailing dots and a single leading www., mirroring the extension's canonicalization
-        while (host.endsWith(".")) {
-            host = host.substring(0, host.length() - 1);
-        }
+        host = RequestUtil.stripTrailing(host, '.', 0);
 
         if (host.startsWith("www.")) {
             host = host.substring(4);
@@ -793,9 +791,7 @@ public class CheckHandler {
         String path = uri.getRawPath();
 
         // Drop a trailing slash so the canonical form matches the extension's normalized URL
-        while (path.length() > 1 && path.charAt(path.length() - 1) == '/') {
-            path = path.substring(0, path.length() - 1);
-        }
+        path = RequestUtil.stripTrailing(path, '/', 1);
 
         if ("/".equals(path)) {
             path = "";

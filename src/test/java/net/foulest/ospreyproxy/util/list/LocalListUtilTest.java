@@ -106,6 +106,19 @@ class LocalListUtilTest {
     }
 
     @Test
+    void lookupStripsLongTrailingSlashRunsInLinearTime() {
+        putSnapshot(Descriptor.OPEN_PHISH, Set.of("host.test/parent"));
+
+        // A copy per stripped slash would move ~80 billion chars for this path
+        String slashes = "/".repeat(400_000);
+        long start = System.nanoTime();
+
+        assertThat(LocalListUtil.lookup(Descriptor.OPEN_PHISH, "https://host.test/parent" + slashes))
+                .isEqualTo(LookupResult.PHISHING);
+        assertThat(System.nanoTime() - start).isLessThan(TimeUnit.SECONDS.toNanos(2));
+    }
+
+    @Test
     void lookupDoesNotTreatPublicSuffixesAsAncestors() {
         putSnapshot(Descriptor.RED_FLAG_DOMAINS, Set.of("com", "co.uk"));
 

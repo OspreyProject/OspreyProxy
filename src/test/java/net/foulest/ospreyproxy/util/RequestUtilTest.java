@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -285,6 +286,32 @@ class RequestUtilTest {
                 PROVIDER_NAME, HASHED_IP)).isEqualTo("good-1.example");
         Assertions.assertThat(RequestUtil.validateHost(new URI("http://b\u00fccher.example"), provider,
                 PROVIDER_NAME, HASHED_IP)).isEqualTo("xn--bcher-kva.example");
+    }
+
+    @Test
+    void validateHostStripsLongDotRunsInLinearTime() throws Exception {
+        Provider provider = unlimitedProvider();
+
+        // Far past the 8,192-character URL cap, so a copy per stripped dot (~80 billion chars) cannot finish in time
+        String dots = ".".repeat(400_000);
+        long start = System.nanoTime();
+
+        Assertions.assertThat(RequestUtil.validateHost(new URI("http://" + dots + "example.com" + dots), provider,
+                PROVIDER_NAME, HASHED_IP)).isEqualTo("example.com");
+        assertStatus(400, () -> RequestUtil.validateHost(new URI("http://" + dots), provider, PROVIDER_NAME, HASHED_IP));
+        Assertions.assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(2));
+    }
+
+    @Test
+    void stripHelpersRemoveOnlyTheEdgeRunsAndKeepTheMinimumLength() {
+        Assertions.assertThat(RequestUtil.stripLeading("..a.b..", '.')).isEqualTo("a.b..");
+        Assertions.assertThat(RequestUtil.stripLeading("...", '.')).isEmpty();
+        Assertions.assertThat(RequestUtil.stripLeading("", '.')).isEmpty();
+        Assertions.assertThat(RequestUtil.stripTrailing("..a.b..", '.', 0)).isEqualTo("..a.b");
+        Assertions.assertThat(RequestUtil.stripTrailing("...", '.', 0)).isEmpty();
+        Assertions.assertThat(RequestUtil.stripTrailing("///", '/', 1)).isEqualTo("/");
+        Assertions.assertThat(RequestUtil.stripTrailing("/a//", '/', 1)).isEqualTo("/a");
+        Assertions.assertThat(RequestUtil.stripTrailing("", '/', 1)).isEmpty();
     }
 
     @Test
