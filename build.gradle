@@ -1,6 +1,18 @@
 import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
 import net.ltgt.gradle.errorprone.CheckSeverity
 
+// Kover's HTML reporter pulls in FreeMarker 2.3.32, which GHSA-27j2-h3m2-8237 covers; raise it to the fixed release
+buildscript {
+    repositories {
+        gradlePluginPortal()
+    }
+    dependencies {
+        constraints {
+            classpath('org.freemarker:freemarker:2.3.35')
+        }
+    }
+}
+
 plugins {
     id 'org.springframework.boot' version '4.2.0'
     id 'org.jetbrains.kotlinx.kover' version '0.9.11'
