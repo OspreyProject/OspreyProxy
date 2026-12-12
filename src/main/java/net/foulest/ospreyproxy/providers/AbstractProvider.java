@@ -164,8 +164,8 @@ public abstract class AbstractProvider implements Provider {
      */
     public final @Nullable LookupVerdict getCachedResult(@NonNull String lookupStr) {
         String key = HashUtil.hashUrl(lookupStr);
-        LookupVerdict allowed = allowedCache.getIfPresent(key);
-        return allowed != null ? allowed : blockedCache.getIfPresent(key);
+        LookupVerdict blocked = blockedCache.getIfPresent(key);
+        return blocked != null ? blocked : allowedCache.getIfPresent(key);
     }
 
     /**
@@ -183,10 +183,14 @@ public abstract class AbstractProvider implements Provider {
 
         String key = HashUtil.hashUrl(lookupStr);
 
+        // Each put then clears the key from the other tier, so the newest verdict wins. Clearing after the
+        // put (not before) means two racing puts for one key can never leave an entry in both tiers.
         if (verdict.isAllowedOnly()) {
             allowedCache.put(key, verdict);
+            blockedCache.invalidate(key);
         } else {
             blockedCache.put(key, verdict);
+            allowedCache.invalidate(key);
         }
     }
 

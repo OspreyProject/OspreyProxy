@@ -130,6 +130,18 @@ class AbstractProviderTest {
                 .isEqualTo(LookupVerdict.of(LookupResult.MALICIOUS));
     }
 
+    @Test
+    void theNewestCachedVerdictReplacesAnEarlierOneInTheOtherTier() {
+        // Two racing lookups for one key can finish with different upstream answers; the later put wins
+        provider.putCachedResult("racy.example.com", LookupVerdict.ALLOWED);
+        provider.putCachedResult("racy.example.com", LookupVerdict.of(LookupResult.MALICIOUS));
+        Assertions.assertThat(provider.getCachedResult("racy.example.com"))
+                .isEqualTo(LookupVerdict.of(LookupResult.MALICIOUS));
+
+        provider.putCachedResult("racy.example.com", LookupVerdict.ALLOWED);
+        Assertions.assertThat(provider.getCachedResult("racy.example.com")).isEqualTo(LookupVerdict.ALLOWED);
+    }
+
     // --- isRateLimitingEnabled ---
 
     @Test
