@@ -24,8 +24,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -123,8 +125,9 @@ class ContactHandlerTest {
         when(numericJdbc.update(startsWith("UPDATE"), any(Object[].class))).thenReturn(1);
         when(numericJdbc.update(startsWith("DELETE"), any(Object[].class))).thenReturn(0, 0);
         try {
+            // Without a mail transport the forward cannot be delivered, so verify does not claim it was
             assertThat(numericHandler.verify(Map.of("token", token), request()).getStatusCode().value())
-                    .isEqualTo(200);
+                    .isEqualTo(503);
             numericHandler.prune();
         } finally {
             numericHandler.shutdown();
@@ -433,10 +436,47 @@ class ContactHandlerTest {
         when(jdbc.queryForList(startsWith("SELECT"), any(Object[].class))).thenReturn(List.of(row));
         when(jdbc.update(startsWith("UPDATE"), any(Object[].class))).thenReturn(1);
 
-        assertThat(handler.verify(Map.of("token", "C".repeat(43)), request()).getStatusCode().value()).isEqualTo(200);
+        // The page shows "Message delivered" for any 2xx, so a failed forward must not answer 200
+        ResponseEntity<Map<String, Object>> response = handler.verify(Map.of("token", "C".repeat(43)), request());
         handler.shutdown();
 
+        assertThat(response.getStatusCode().value()).isEqualTo(503);
+        assertThat(response.getBody()).containsKey("error");
         verify(jdbc).update(contains("SET verified_at = 0, token_hash = ?"), any(Object[].class));
+    }
+
+    @Test
+    void verifyAnswersOnceTheWaitEndsWhileTheForwardIsStillSending() throws Exception {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        JavaMailSender sender = mailSender();
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            release.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(sender).send(any(MimeMessage.class));
+        ContactHandler handler = handler(jdbc, sender, false, "");
+        handler.forwardWait = Duration.ofMillis(50);
+        Map<String, Object> row = Map.of(
+                "id", 12L, "category", "general", "name", "Ada", "email", "ada@example.com",
+                "company", "", "message", "Complete message", "created_at", 1L);
+        when(jdbc.queryForList(startsWith("SELECT"), any(Object[].class))).thenReturn(List.of(row));
+        when(jdbc.update(startsWith("UPDATE"), any(Object[].class))).thenReturn(1);
+
+        try {
+            // A slow send is most likely still on its way, so the sender is not told to retry
+            assertThat(handler.verify(Map.of("token", "F".repeat(43)), request()).getStatusCode().value()).isEqualTo(200);
+
+            // Interrupted while waiting: the interrupt is kept and the request still answers
+            Thread.currentThread().interrupt();
+            assertThat(handler.verify(Map.of("token", "G".repeat(43)), request()).getStatusCode().value()).isEqualTo(200);
+            assertThat(Thread.interrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+            release.countDown();
+            handler.shutdown();
+        }
+
+        verify(jdbc, never()).update(contains("SET verified_at = 0, token_hash = ?"), any(Object[].class));
     }
 
     @Test

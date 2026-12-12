@@ -58,9 +58,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 /**
@@ -156,6 +159,10 @@ public class ContactHandler {
     // Bounded so an abuse burst can never grow an unbounded mail queue; a rejected task is logged
     // and dropped, and the sender can simply resubmit. Non-daemon so shutdown can drain the queue.
     private final ThreadPoolExecutor mailExecutor;
+
+    // How long verify waits for the forward to the support inbox before answering. Covers one SMTP
+    // send at the configured 5s connect, read, and write timeouts with room for a short queue.
+    Duration forwardWait = Duration.ofSeconds(30);
 
     /**
      * Constructs the handler, creating its table in the scan store database.
@@ -402,16 +409,36 @@ public class ContactHandler {
         String message = String.valueOf(row.get("message"));
         long createdAt = row.get("created_at") instanceof Number n ? n.longValue() : now;
 
+        // The page tells the sender their message was delivered on success, so the forward's outcome is
+        // awaited rather than assumed; a failed forward restores the link before this returns
+        FutureTask<Boolean> forward = new FutureTask<>(() -> {
+            boolean delivered = forwardToSupport(category, name, email, company, message, createdAt);
+
+            if (!delivered) {
+                releaseVerification(id, tokenHash);
+            }
+            return delivered;
+        });
+
         try {
-            mailExecutor.execute(() -> {
-                if (!forwardToSupport(category, name, email, company, message, createdAt)) {
-                    releaseVerification(id, tokenHash);
-                }
-            });
+            mailExecutor.execute(forward);
         } catch (RejectedExecutionException e) {
             log.warn("[contact] Mail queue full; verified submission not queued");
             releaseVerification(id, tokenHash);
             return error(503, "Email delivery is busy right now. Please try this link again in a few minutes.");
+        }
+
+        try {
+            if (!forward.get(forwardWait.toMillis(), TimeUnit.MILLISECONDS)) {
+                return error(503, "Your message could not be delivered right now. Please try this link again in a few minutes.");
+            }
+        } catch (TimeoutException | ExecutionException e) {
+            // Still sending, or failed in a way the task could not report. A late failure still restores
+            // the link, but the sender is not told; the warning lets an operator follow up.
+            log.warn("[contact] Forward outcome unknown when answering verification ({})", e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("[contact] Interrupted while waiting for a forward to finish");
         }
 
         return ResponseEntity.ok(Map.of("ok", true));
