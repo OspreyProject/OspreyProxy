@@ -93,8 +93,47 @@ class ReportingTestHandlerTest {
         Assertions.assertThat(payloads).doesNotContain("\"number\":0").contains("\"number\":1", "\"number\":4");
     }
 
+    @Test
+    void allSessionsTogetherStayWithinTheGlobalCharacterBudget() {
+        // Ten sessions may exist, but together they may hold only 3,000,000 characters
+        ReportingTestHandler handler = new ReportingTestHandler(30, 10, 1000, 3600, 3_000_000);
+        String padding = "x".repeat(250_000);
+
+        // Eight sessions of four ~250 KB payloads each fit their own 1 MiB budget but total ~8M characters
+        for (int session = 0; session < 8; session++) {
+            for (int i = 0; i < 4; i++) {
+                Assertions.assertThat(handler.receive(token(session), "{\"pad\":\"" + padding + "\"}", request(false))
+                        .getStatusCode().value()).isEqualTo(200);
+            }
+        }
+
+        long kept = 0;
+
+        for (int session = 0; session < 8; session++) {
+            kept += handler.poll(token(session), request(false)).getBody().length();
+        }
+
+        Assertions.assertThat(kept).isLessThanOrEqualTo(3_000_000);
+    }
+
+    @Test
+    void constructorRejectsBudgetsThatCannotHoldOneFullSession() {
+        Assertions.assertThatIllegalArgumentException()
+                .isThrownBy(() -> new ReportingTestHandler(30, 10, 1000, 3600, 1_000_000));
+        Assertions.assertThatIllegalArgumentException()
+                .isThrownBy(() -> new ReportingTestHandler(30, 0, 1000, 3600, 33_554_432));
+
+        // A reserved share too large for the cache's int weights
+        Assertions.assertThatIllegalArgumentException()
+                .isThrownBy(() -> new ReportingTestHandler(30, 1, 1000, 3600, Long.MAX_VALUE));
+    }
+
+    private static String token(int session) {
+        return "session-token-" + String.format("%04d", session);
+    }
+
     private static ReportingTestHandler handler(long capacity) {
-        return new ReportingTestHandler(30, 10, capacity, 3600);
+        return new ReportingTestHandler(30, 10, capacity, 3600, 33_554_432);
     }
 
     private static HttpServletRequest request(boolean authorization) {

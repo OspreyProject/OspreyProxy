@@ -41,7 +41,9 @@ import tools.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.Deque;
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
@@ -78,9 +80,10 @@ public class ReportingTestHandler {
     // Total raw JSON bytes kept per session, so large batches cannot multiply into excessive memory.
     private static final int MAX_BYTES_PER_SESSION = 1_048_576;
 
-    // Sessions keyed by token, evicted shortly after the page stops polling. Bounded so the
-    // public deployment cannot be grown without limit.
-    private final Cache<String, Deque<ReceivedPayload>> sessions;
+    // Sessions keyed by token, evicted shortly after the page stops polling. Each value is an immutable
+    // snapshot replaced on every POST, so the cache re-weighs it; together the sessions are bounded by
+    // one character budget, and a fixed per-session weight keeps their count within maxSessions.
+    private final Cache<String, List<ReceivedPayload>> sessions;
 
     // Per-IP buckets so one caller cannot spray the endpoint
     private final Cache<String, Bucket> ipBuckets = Caffeine.newBuilder()
@@ -95,14 +98,36 @@ public class ReportingTestHandler {
      * @param maxSessions Maximum concurrent sessions held in memory.
      * @param rateCapacity Requests one IP may make per rate window, across POST and GET combined.
      * @param rateWindowSeconds The rate window length in seconds.
+     * @param maxTotalChars Characters of raw JSON all sessions together may hold, including a
+     *                      {@code maxTotalChars / maxSessions} share each session reserves.
+     * @throws IllegalArgumentException If {@code maxSessions} is not positive, or the budget left after
+     *                                  one session's reserved share cannot hold a full session.
      */
     public ReportingTestHandler(@Value("${osprey.reporting-test.session-ttl-minutes:30}") long sessionTtlMinutes,
                                 @Value("${osprey.reporting-test.max-sessions:300}") long maxSessions,
                                 @Value("${osprey.reporting-test.rate.capacity:120}") long rateCapacity,
-                                @Value("${osprey.reporting-test.rate.window-seconds:60}") long rateWindowSeconds) {
+                                @Value("${osprey.reporting-test.rate.window-seconds:60}") long rateWindowSeconds,
+                                @Value("${osprey.reporting-test.max-total-chars:33554432}") long maxTotalChars) {
+        if (maxSessions <= 0) {
+            throw new IllegalArgumentException("osprey.reporting-test.max-sessions must be positive");
+        }
+
+        // A full session keeps up to MAX_BYTES_PER_SESSION characters plus the newest payload it kept anyway
+        long sessionReserve = maxTotalChars / maxSessions;
+
+        if (sessionReserve > Integer.MAX_VALUE - (MAX_BYTES_PER_SESSION + MAX_PAYLOAD_BYTES)
+                || maxTotalChars - sessionReserve < MAX_BYTES_PER_SESSION + MAX_PAYLOAD_BYTES) {
+            throw new IllegalArgumentException("osprey.reporting-test.max-total-chars cannot hold one full session");
+        }
+
+        int reserve = (int) sessionReserve;
+
+        // Runs eviction on the writing thread, so the budget holds as soon as receive() returns
         sessions = Caffeine.newBuilder()
                 .expireAfterAccess(Duration.ofMinutes(sessionTtlMinutes))
-                .maximumSize(maxSessions)
+                .maximumWeight(maxTotalChars)
+                .weigher((String token, List<ReceivedPayload> payloads) -> reserve + charCount(payloads))
+                .executor(Runnable::run)
                 .build();
 
         ipBandwidth = Bandwidth.builder()
@@ -155,20 +180,8 @@ public class ReportingTestHandler {
         boolean authPresent = request.getHeader(HttpHeaders.AUTHORIZATION) != null;
         ReceivedPayload payload = new ReceivedPayload(System.currentTimeMillis(), authPresent, body);
 
-        Deque<ReceivedPayload> deque = sessions.get(token, ignored -> new ArrayDeque<>());
-
-        synchronized (deque) {
-            deque.addLast(payload);
-            long bytes = 0;
-
-            for (ReceivedPayload kept : deque) {
-                bytes += kept.rawJson().length();
-            }
-
-            while (deque.size() > 1 && (deque.size() > MAX_PAYLOADS_PER_SESSION || bytes > MAX_BYTES_PER_SESSION)) {
-                bytes -= deque.removeFirst().rawJson().length();
-            }
-        }
+        // Replaces the session's snapshot atomically, so the cache re-weighs it against the global budget
+        sessions.asMap().compute(token, (ignored, previous) -> appendAndTrim(previous, payload));
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body("{\"ok\":true}");
     }
 
@@ -190,26 +203,24 @@ public class ReportingTestHandler {
             return rejection;
         }
 
-        Deque<ReceivedPayload> deque = sessions.getIfPresent(token);
+        List<ReceivedPayload> payloads = sessions.getIfPresent(token);
         StringBuilder out = new StringBuilder(256);
         out.append("{\"payloads\":[");
 
-        if (deque != null) {
-            synchronized (deque) {
-                boolean first = true;
+        if (payloads != null) {
+            boolean first = true;
 
-                for (ReceivedPayload payload : deque) {
-                    if (!first) {
-                        out.append(',');
-                    }
-
-                    first = false;
-
-                    out.append("{\"receivedAt\":").append(payload.receivedAt())
-                            .append(",\"authPresent\":").append(payload.authPresent())
-                            .append(",\"body\":").append(payload.rawJson())
-                            .append('}');
+            for (ReceivedPayload payload : payloads) {
+                if (!first) {
+                    out.append(',');
                 }
+
+                first = false;
+
+                out.append("{\"receivedAt\":").append(payload.receivedAt())
+                        .append(",\"authPresent\":").append(payload.authPresent())
+                        .append(",\"body\":").append(payload.rawJson())
+                        .append('}');
             }
         }
 
@@ -218,6 +229,42 @@ public class ReportingTestHandler {
                 .contentType(MediaType.APPLICATION_JSON)
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .body(out.toString());
+    }
+
+    /**
+     * Builds a session's next snapshot: the previous payloads plus the new one, dropping the oldest
+     * while the session holds more than {@link #MAX_PAYLOADS_PER_SESSION} payloads or
+     * {@link #MAX_BYTES_PER_SESSION} characters. The newest payload is always kept.
+     *
+     * @param previous The session's current snapshot, or {@code null} for a new session.
+     * @param payload The payload just received.
+     * @return The new immutable snapshot, oldest first.
+     */
+    private static @NonNull List<ReceivedPayload> appendAndTrim(@Nullable List<ReceivedPayload> previous,
+                                                                @NonNull ReceivedPayload payload) {
+        Deque<ReceivedPayload> next = previous == null ? new ArrayDeque<>() : new ArrayDeque<>(previous);
+        next.addLast(payload);
+        long chars = charCount(next);
+
+        while (next.size() > 1 && (next.size() > MAX_PAYLOADS_PER_SESSION || chars > MAX_BYTES_PER_SESSION)) {
+            chars -= next.removeFirst().rawJson().length();
+        }
+        return List.copyOf(next);
+    }
+
+    /**
+     * Counts the raw JSON characters a session's payloads hold.
+     *
+     * @param payloads The session's payloads.
+     * @return The total {@code rawJson} length, at most about 1.3 million (the per-session cap plus one payload).
+     */
+    private static int charCount(@NonNull Collection<ReceivedPayload> payloads) {
+        int chars = 0;
+
+        for (ReceivedPayload payload : payloads) {
+            chars += payload.rawJson().length();
+        }
+        return chars;
     }
 
     /**
