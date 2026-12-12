@@ -12,6 +12,7 @@ import net.foulest.ospreyproxy.util.check.IndexedVerdict;
 import net.foulest.ospreyproxy.util.check.PreparedUrl;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
@@ -233,10 +234,16 @@ class CheckHandlerTest {
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
         CheckHandler handler = handler(null, List.of(), 5, mock(ProxyHandler.class), true, "secret", client, 1);
         HttpServletRequest request = request();
+        // X-Real-IP is honored only from a trusted (loopback by default) proxy peer
+        when(request.getRemoteAddr()).thenReturn("127.0.0.1");
         when(request.getHeader("X-Real-IP")).thenReturn(" 2001:db8::1 ");
 
         Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
                 new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
+        ArgumentCaptor<HttpRequest> sent = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client).send(sent.capture(), any(HttpResponse.BodyHandler.class));
+        Assertions.assertThat(sent.getValue().bodyPublisher().orElseThrow().contentLength())
+                .isEqualTo("secret=secret&response=captcha&remoteip=2001%3Adb8%3A%3A1".length());
         when(request.getHeader("X-Real-IP")).thenReturn("not-an-ip");
         Assertions.assertThat(invokeInstance(handler, "verifyTurnstile",
                 new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);

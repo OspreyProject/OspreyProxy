@@ -147,14 +147,16 @@ class ContactHandlerTest {
         when(response.body()).thenReturn("{\"success\":true}");
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
         ContactHandler handler = handler(mock(JdbcTemplate.class), null, true, "secret", client, executor());
-        HttpServletRequest request = request();
+        // X-Real-IP is honored only from a trusted proxy peer (loopback by default)
+        HttpServletRequest request = request("127.0.0.1");
         when(request.getHeader("X-Real-IP")).thenReturn(" 2001:db8::1 ");
         try {
             assertThat(invokeInstance(handler, "verifyTurnstile",
                     new Class[]{String.class, HttpServletRequest.class}, "captcha", request)).isEqualTo(true);
             var requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
             verify(client).send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class));
-            assertThat(requestCaptor.getValue().bodyPublisher().orElseThrow().contentLength()).isPositive();
+            assertThat(requestCaptor.getValue().bodyPublisher().orElseThrow().contentLength())
+                    .isEqualTo("secret=secret&response=captcha&remoteip=2001%3Adb8%3A%3A1".length());
 
             when(request.getHeader("X-Real-IP")).thenReturn("not-an-ip");
             assertThat(invokeInstance(handler, "verifyTurnstile",
