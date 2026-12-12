@@ -135,12 +135,18 @@ public class ReportingTestHandler {
             return ErrorUtil.RESP_400;
         }
 
-        // Must be exactly one JSON value (trailing tokens would break out of the poll response);
+        // Must be exactly one JSON value (trailing tokens would break out of the poll response, and a
+        // whitespace-only body parses to a missing node that would leave "body": empty in it);
         // stored verbatim so the page sees exactly what the extension sent
         try {
-            JsonNode ignored = JacksonUtil.MAPPER.readerFor(JsonNode.class)
+            JsonNode node = JacksonUtil.MAPPER.readerFor(JsonNode.class)
                     .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .readTree(body);
+
+            if (node.isMissingNode()) {
+                log.warn("Rejected reporting-test payload that is not valid JSON");
+                return ErrorUtil.RESP_400;
+            }
         } catch (Exception ex) {
             log.warn("Rejected reporting-test payload that is not valid JSON");
             return ErrorUtil.RESP_400;

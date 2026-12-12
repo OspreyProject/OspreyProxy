@@ -2,6 +2,7 @@ package net.foulest.ospreyproxy.handlers;
 
 import jakarta.servlet.http.HttpServletRequest;
 import net.foulest.ospreyproxy.util.ErrorUtil;
+import net.foulest.ospreyproxy.util.JacksonUtil;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -21,6 +22,19 @@ class ReportingTestHandlerTest {
         Assertions.assertThat(handler.receive(TOKEN, "{", request(false))).isSameAs(ErrorUtil.RESP_400);
         Assertions.assertThat(handler.receive(TOKEN, "{} ]},{\"x\":1", request(false))).isSameAs(ErrorUtil.RESP_400);
         Assertions.assertThat(handler.receive(TOKEN, "x".repeat(262_145), request(false))).isSameAs(ErrorUtil.RESP_400);
+    }
+
+    @Test
+    void receiveRejectsWhitespaceOnlyBodiesSoPollsStayValidJson() {
+        ReportingTestHandler handler = handler(10);
+
+        for (String blank : new String[]{" ", " \r\n\t "}) {
+            Assertions.assertThat(handler.receive(TOKEN, blank, request(false))).isSameAs(ErrorUtil.RESP_400);
+        }
+
+        String poll = handler.poll(TOKEN, request(false)).getBody();
+        Assertions.assertThatCode(() -> JacksonUtil.MAPPER.readTree(poll)).doesNotThrowAnyException();
+        Assertions.assertThat(JacksonUtil.MAPPER.readTree(poll).toString()).doesNotContain("\"body\"");
     }
 
     @Test
