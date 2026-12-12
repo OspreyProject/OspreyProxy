@@ -68,9 +68,34 @@ class Quad9Test {
     }
 
     @Test
-    void interpretReturnsMaliciousWhenFourthByteIndicatesBlocked() {
+    void interpretReturnsAllowedForAHeaderTooShortToCarryTheAuthorityCount() {
+        // AbstractDNSProvider.isUsableMessage already rejects messages under 12 bytes as FAILED
         LookupResult result = provider.interpret(new byte[]{0x00, 0x00, 0x00, 0x03}, (Map<String, Object>) null);
-        Assertions.assertThat(result).isEqualTo(LookupResult.MALICIOUS);
+        Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
+    }
+
+    @Test
+    void interpretUsesRcodeAndTheEmptyAuthoritySectionRegardlessOfOtherFlags() {
+        // Quad9 documents a block as NXDOMAIN with AUTHORITY: 0, shown with the AD flag set and RA clear
+        Assertions.assertThat(provider.interpret(header(0x23, 0), (Map<String, Object>) null))
+                .isEqualTo(LookupResult.MALICIOUS);
+        Assertions.assertThat(provider.interpret(header(0x03, 0), (Map<String, Object>) null))
+                .isEqualTo(LookupResult.MALICIOUS);
+
+        // A nonexistent domain is NXDOMAIN with AUTHORITY: 1 (the zone's SOA)
+        Assertions.assertThat(provider.interpret(header(0xA3, 1), (Map<String, Object>) null))
+                .isEqualTo(LookupResult.ALLOWED);
+        Assertions.assertThat(provider.interpret(header(0x03, 1), (Map<String, Object>) null))
+                .isEqualTo(LookupResult.ALLOWED);
+
+        // NOERROR answers are clean
+        Assertions.assertThat(provider.interpret(header(0x80, 0), (Map<String, Object>) null))
+                .isEqualTo(LookupResult.ALLOWED);
+    }
+
+    private static byte[] header(int flagsLowByte, int authorityCount) {
+        return new byte[]{0x00, 0x00, (byte) 0x81, (byte) flagsLowByte, 0x00, 0x01, 0x00, 0x00,
+                0x00, (byte) authorityCount, 0x00, 0x00};
     }
 
     @Test

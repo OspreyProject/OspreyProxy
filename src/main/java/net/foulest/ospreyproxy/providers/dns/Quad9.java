@@ -70,7 +70,12 @@ public class Quad9 extends AbstractDNSProvider {
             return LookupResult.FAILED;
         }
 
-        boolean blocked = rawBytes.length >= 4 && (rawBytes[3] & 0xFF) == 3;
+        // Quad9 documents a block as NXDOMAIN with an empty authority section (AUTHORITY: 0); a name that
+        // does not exist is NXDOMAIN with the zone's SOA (AUTHORITY: 1). Only the RCODE bits are read from
+        // the flags byte, so the RA, AD, and CD flags do not change the result.
+        boolean blocked = rawBytes.length >= 12
+                && (rawBytes[3] & 0x0F) == 3
+                && rawBytes[8] == 0 && rawBytes[9] == 0;
         return blocked ? LookupResult.MALICIOUS : LookupResult.ALLOWED;
     }
 }
