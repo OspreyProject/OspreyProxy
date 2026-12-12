@@ -308,29 +308,43 @@ public final class LocalListUtil {
             return true;
         }
 
-        // Walk ancestors, but never below the registrable domain
-        int minLabels = 2;
+        // Walk ancestors of at least two labels, longest first, by cutting at each dot. A match counts only
+        // at or above the registrable domain; since every later ancestor is shorter, the first match decides,
+        // and the public suffix is parsed only then rather than on every lookup of every list
+        int ancestorLabels = 1;
+
+        for (int i = 0; i < normalized.length(); i++) {
+            if (normalized.charAt(i) == '.') {
+                ancestorLabels++;
+            }
+        }
+
+        for (int dot = normalized.indexOf('.'); dot >= 0 && --ancestorLabels >= 2;
+             dot = normalized.indexOf('.', dot + 1)) {
+            if (domainSet.contains(normalized.substring(dot + 1))) {
+                return ancestorLabels >= minRegistrableLabels(normalized);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Counts the labels of a host's registrable domain: its registry suffix plus one.
+     *
+     * @param host The normalized hostname.
+     * @return The label count, or 2 when the host is not a valid domain name or has no known suffix.
+     */
+    private static int minRegistrableLabels(@NonNull String host) {
         try {
-            InternetDomainName idn = InternetDomainName.from(normalized);
-            InternetDomainName suffix = idn.registrySuffix();
+            InternetDomainName suffix = InternetDomainName.from(host).registrySuffix();
 
             if (suffix != null) {
-                minLabels = suffix.parts().size() + 1;
+                return suffix.parts().size() + 1;
             }
         } catch (IllegalArgumentException ignored) {
             // ignored
         }
-
-        String[] labels = normalized.split("\\.", -1);
-
-        for (int i = 1; i <= labels.length - minLabels; i++) {
-            String ancestor = String.join(".", Arrays.copyOfRange(labels, i, labels.length));
-
-            if (domainSet.contains(ancestor)) {
-                return true;
-            }
-        }
-        return false;
+        return 2;
     }
 
     /**

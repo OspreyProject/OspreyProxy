@@ -4,6 +4,7 @@
  */
 package net.foulest.ospreyproxy.util.list;
 
+import com.google.common.net.InternetDomainName;
 import net.foulest.ospreyproxy.result.LookupResult;
 import net.foulest.ospreyproxy.util.NetworkUtil;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
@@ -15,6 +16,7 @@ import org.apache.hc.core5.http.io.HttpClientResponseHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import sun.misc.Unsafe;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -778,6 +780,26 @@ class LocalListUtilTest {
                 Set.of("other.example"), "a..example.com")).isEqualTo(false);
         assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
                 Set.of(), "localhost")).isEqualTo(false);
+    }
+
+    @Test
+    void isHostInSetParsesThePublicSuffixOnlyWhenAnAncestorIsListed() {
+        try (MockedStatic<InternetDomainName> domains = mockStatic(InternetDomainName.class, CALLS_REAL_METHODS)) {
+            // An unlisted host with several ancestors is the common lookup and needs no suffix parse
+            assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
+                    Set.of("listed.example"), "a.b.example.co.uk")).isEqualTo(false);
+            domains.verifyNoInteractions();
+
+            // A listed ancestor still has to sit above the registry suffix to count
+            assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
+                    Set.of("b.example.co.uk"), "a.b.example.co.uk")).isEqualTo(true);
+            assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
+                    Set.of("co.uk"), "a.b.example.co.uk")).isEqualTo(false);
+        }
+
+        // A valid name with no known registry suffix falls back to a two-label registrable domain
+        assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
+                Set.of("b.notarealtld"), "a.b.notarealtld")).isEqualTo(true);
     }
 
     @Test
