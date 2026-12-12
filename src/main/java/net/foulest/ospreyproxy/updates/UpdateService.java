@@ -301,12 +301,16 @@ public class UpdateService {
         Path unreadable = (releasesDoc == null && Files.exists(releasesPath)) || releases == null ? releasesPath
                 : (channelsDoc == null && Files.exists(channelsPath)) || channelPins == null ? channelsPath : null;
 
-        if (unreadable != null || releases == null || channelPins == null) {
+        if (unreadable != null) {
             log.warn("[updates] Keeping previous catalog; {} could not be read, parsed, or used", unreadable);
             releasesModifiedMillis = releasesStamp;
             channelsModifiedMillis = channelsStamp;
             return;
         }
+
+        // A null releases list or pin map always sets unreadable above
+        List<Release> usableReleases = Objects.requireNonNull(releases);
+        Map<String, String> usablePins = Objects.requireNonNull(channelPins);
 
         String appId = configuredAppId;
 
@@ -315,8 +319,8 @@ public class UpdateService {
         }
 
         // Newest first, so a "latest" channel resolves to element zero.
-        releases.sort((a, b) -> UpdateCatalog.compareVersions(b.version(), a.version()));
-        catalog = new UpdateCatalog(appId, releases, channelPins);
+        usableReleases.sort((a, b) -> UpdateCatalog.compareVersions(b.version(), a.version()));
+        catalog = new UpdateCatalog(appId, usableReleases, usablePins);
 
         releasesModifiedMillis = releasesStamp;
         channelsModifiedMillis = channelsStamp;

@@ -196,12 +196,9 @@ public final class LocalListUtil {
             return null;
         }
 
+        // No '[' check: java.net.URI accepts '[' only in an IPv6 literal, which always has a host,
+        // and the hostname pattern below rejects it regardless
         authority = authority.substring(authority.lastIndexOf('@') + 1);
-
-        if (authority.startsWith("[")) {
-            return null;
-        }
-
         int colon = authority.lastIndexOf(':');
         String candidate = colon >= 0 ? authority.substring(0, colon) : authority;
         return !candidate.isEmpty() && candidate.matches("[A-Za-z0-9._-]+") ? candidate : null;

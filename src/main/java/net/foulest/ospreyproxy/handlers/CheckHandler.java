@@ -694,7 +694,8 @@ public class CheckHandler {
             int colon = authority.lastIndexOf(':');
             host = colon >= 0 ? authority.substring(0, colon) : authority;
 
-            if (host.isEmpty() || host.indexOf('[') >= 0 || host.indexOf('%') >= 0) {
+            // No '[' check: java.net.URI accepts '[' only in an IPv6 literal, which always has a host
+            if (host.isEmpty() || host.indexOf('%') >= 0) {
                 return null;
             }
         }

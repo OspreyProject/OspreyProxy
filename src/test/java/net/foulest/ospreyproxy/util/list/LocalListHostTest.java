@@ -18,5 +18,7 @@ class LocalListHostTest {
         Assertions.assertEquals("example.com", LocalListUtil.hostOf(URI.create("https://example.com/")));
         Assertions.assertNull(LocalListUtil.hostOf(URI.create("mailto:someone@example.com")));
         Assertions.assertNull(LocalListUtil.hostOf(URI.create("https://a%20b.example/")));
+        Assertions.assertNull(LocalListUtil.hostOf(URI.create("https://:443/x")));
+        Assertions.assertNull(LocalListUtil.hostOf(URI.create("https://u@/x")));
     }
 }
