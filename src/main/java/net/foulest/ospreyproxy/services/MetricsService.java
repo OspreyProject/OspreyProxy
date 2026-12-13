@@ -17,17 +17,19 @@
  */
 package net.foulest.ospreyproxy.services;
 
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
-import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Service;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Service for recording and analyzing request metrics.
  */
 @Service
-@RequiredArgsConstructor
 public class MetricsService {
 
     // Micrometer registry injected by Spring Boot autoconfiguration
@@ -35,6 +37,31 @@ public class MetricsService {
 
     // Label value used for requests that carry no tenant (the anonymous public deployment)
     private static final String NO_TENANT = "anonymous";
+
+    // Counters resolved once per tag combination, so a request increments a held counter instead of
+    // rebuilding its tags and looking it up in the registry. Every key part is operator-controlled
+    // (provider names, tenant ids, HTTP statuses), so these maps stay as small as the label sets.
+    private final Map<RequestKey, Counter> requestCounters = new ConcurrentHashMap<>();
+    private final Map<BlockedKey, Counter> blockedCounters = new ConcurrentHashMap<>();
+    private final Counter cacheHits;
+    private final Counter cacheMisses;
+
+    private record RequestKey(String provider, String tenant) {
+    }
+
+    private record BlockedKey(String provider, int status, String tenant) {
+    }
+
+    /**
+     * Creates the service and registers the untagged cache counters.
+     *
+     * @param registry The Micrometer registry to record into.
+     */
+    public MetricsService(@NonNull MeterRegistry registry) {
+        this.registry = registry;
+        cacheHits = registry.counter("osprey.cache.hits");
+        cacheMisses = registry.counter("osprey.cache.misses");
+    }
 
     /**
      * Records a request for the given provider with no tenant dimension. Retained for callers that have
@@ -56,8 +83,8 @@ public class MetricsService {
      * @param tenant The resolved tenant id, or {@code public}/{@code anonymous} when there is none.
      */
     public void recordRequest(@NonNull String providerName, @NonNull String tenant) {
-        registry.counter("osprey.requests.total",
-                Tags.of("provider", providerName, "tenant", tenant)).increment();
+        requestCounters.computeIfAbsent(new RequestKey(providerName, tenant), key -> registry.counter(
+                "osprey.requests.total", Tags.of("provider", key.provider(), "tenant", key.tenant()))).increment();
     }
 
     /**
@@ -65,7 +92,7 @@ public class MetricsService {
      * providers when they successfully serve a request from cache, allowing us to track cache effectiveness over time.
      */
     public void recordCacheHit() {
-        registry.counter("osprey.cache.hits").increment();
+        cacheHits.increment();
     }
 
     /**
@@ -73,7 +100,7 @@ public class MetricsService {
      * providers when they fail to serve a request from cache, allowing us to track cache effectiveness over time.
      */
     public void recordCacheMiss() {
-        registry.counter("osprey.cache.misses").increment();
+        cacheMisses.increment();
     }
 
     /**
@@ -96,8 +123,9 @@ public class MetricsService {
      * @param tenant       The resolved tenant id, or {@code public}/{@code anonymous} when there is none.
      */
     public void recordBlocked(@NonNull String providerName, int statusCode, @NonNull String tenant) {
-        registry.counter("osprey.requests.blocked",
-                Tags.of("provider", providerName, "status", String.valueOf(statusCode), "tenant", tenant)).increment();
+        blockedCounters.computeIfAbsent(new BlockedKey(providerName, statusCode, tenant), key -> registry.counter(
+                "osprey.requests.blocked", Tags.of("provider", key.provider(), "status", String.valueOf(key.status()),
+                        "tenant", key.tenant()))).increment();
     }
 
     /**
