@@ -184,6 +184,27 @@ class CheckHandlerTest {
     }
 
     @Test
+    void aFreshRecordWithoutAPublicPageIsScannedLiveRatherThanReplayed() throws Exception {
+        // Like GET /result, /check must not reveal that an exact non-public URL was scanned recently
+        Provider allowed = provider("allowed");
+        ProxyHandler proxy = mock(ProxyHandler.class);
+        when(proxy.resolveForCheck(allowed, CheckHandler.prepare("example.com"))).thenReturn(LookupVerdict.ALLOWED);
+        long now = System.currentTimeMillis();
+        ScanStore store = mock(ScanStore.class);
+        when(store.get("https://example.com")).thenReturn(new ScanRecord("https://example.com", "example.com",
+                "example.com", "allowed", Map.of("cached", List.of("allowed")), 0, 1, now, now, 1, false, null));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+        handler(store, List.of(allowed), 10, proxy).check(new CheckRequest("example.com", null, false), request())
+                .getBody().writeTo(output);
+
+        Assertions.assertThat(output.toString(StandardCharsets.UTF_8))
+                .doesNotContain("\"cached\":true", "\"provider\":\"cached\"")
+                .contains("\"provider\":\"allowed\"");
+        verify(proxy).resolveForCheck(allowed, CheckHandler.prepare("example.com"));
+    }
+
+    @Test
     void checkStreamsThreatsAndRepresentsEmptyStoredProviderValuesAsFailures() throws Exception {
         Provider allowed = provider("allowed");
         Provider malicious = provider("malicious");

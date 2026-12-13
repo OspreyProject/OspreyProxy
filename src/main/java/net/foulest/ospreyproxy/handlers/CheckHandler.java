@@ -249,11 +249,14 @@ public class CheckHandler {
         boolean force = body.force();
 
         // Read-through: serve a fresh stored verdict without touching any provider, unless the caller
-        // forced a re-scan. A stale or missing record falls through to a live scan below
+        // forced a re-scan. A stale or missing record falls through to a live scan below, and so does a
+        // record without a public result page: replaying it would reveal that the exact URL was scanned
+        // recently, which GET /result also withholds
         if (store != null && !force) {
             ScanRecord cached = store.get(prepared.canonicalUrl());
 
-            if (cached != null && System.currentTimeMillis() - cached.lastScannedAt() < freshnessMillis) {
+            if (cached != null && cached.indexable()
+                    && System.currentTimeMillis() - cached.lastScannedAt() < freshnessMillis) {
                 StreamingResponseBody stored = out -> streamStored(out, cached);
 
                 return ResponseEntity.ok()
