@@ -63,11 +63,6 @@ class BforeAITest {
     }
 
     @Test
-    void isUsingOldHTTPReturnsTrue() {
-        Assertions.assertThat(provider.isUsingOldHTTP()).isTrue();
-    }
-
-    @Test
     void isStripToBareHostReturnsTrue() {
         Assertions.assertThat(provider.isStripToBareHost()).isTrue();
     }

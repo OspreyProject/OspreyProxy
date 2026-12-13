@@ -148,8 +148,9 @@ public interface Provider {
     }
 
     /**
-     * Whether this provider should use the classic HTTP/1.1 client instead of the shared HTTP/2 DNS client.
-     * Defaults to {@code false}. Override for providers whose upstream works more reliably with the old client.
+     * Whether this DNS provider should use the classic HTTP/1.1 client instead of the shared HTTP/2 DNS client.
+     * Defaults to {@code false}. Override for DNS providers whose resolver works more reliably with the old client.
+     * Only {@link AbstractDNSProvider} reads this: API providers always use the proxy's HTTP/1.1 client.
      *
      * @return {@code true} to use the classic HTTP/1.1 client, {@code false} to use the shared HTTP/2 client.
      */

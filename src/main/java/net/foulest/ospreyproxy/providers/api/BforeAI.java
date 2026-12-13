@@ -74,11 +74,6 @@ public class BforeAI extends AbstractProvider {
     }
 
     @Override
-    public boolean isUsingOldHTTP() {
-        return true;
-    }
-
-    @Override
     public boolean isStripToBareHost() {
         return true;
     }
