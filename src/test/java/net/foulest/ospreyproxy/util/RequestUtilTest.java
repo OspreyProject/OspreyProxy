@@ -19,6 +19,7 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.slf4j.LoggerFactory;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.lang.reflect.Method;
 import java.net.URI;
@@ -187,6 +188,25 @@ class RequestUtilTest {
         } finally {
             logger.detachAppender(appender);
         }
+    }
+
+    @Test
+    void theClientIpIsResolvedAndHashedOncePerRequest() {
+        // Tenant authentication and the provider's own rate limit both need the hash for the same request
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRemoteAddr("203.0.113.8");
+
+        try (MockedStatic<HashUtil> hashes = Mockito.mockStatic(HashUtil.class, Mockito.CALLS_REAL_METHODS)) {
+            String first = RequestUtil.hashClientIp(request, "tenant-auth");
+
+            Assertions.assertThat(RequestUtil.hashClientIp(request, PROVIDER_NAME)).isEqualTo(first);
+            hashes.verify(() -> HashUtil.hashIp(ArgumentMatchers.anyString()), Mockito.times(1));
+        }
+
+        // A different request is hashed on its own
+        MockHttpServletRequest other = new MockHttpServletRequest();
+        other.setRemoteAddr("203.0.113.9");
+        Assertions.assertThat(RequestUtil.hashClientIp(other, PROVIDER_NAME)).isEqualTo(HashUtil.hashIp("203.0.113.9"));
     }
 
     @Test

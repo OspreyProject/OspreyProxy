@@ -53,6 +53,9 @@ public final class RequestUtil {
     private static final Pattern IP_LITERAL_CHARS = Pattern.compile("[0-9A-Fa-f:.]+");
     private static final Splitter QUERY_SPLITTER = Splitter.on('&');
 
+    // Request attribute holding the client IP hash, so the filter and the handler share one resolution
+    private static final String HASHED_IP_ATTRIBUTE = RequestUtil.class.getName() + ".hashedIp";
+
     // Each rule is {host, path, key1, key2, ...}; retained keys are emitted in listed order
     private static final String[][] QUERY_RETENTION_RULES = {
             {"drive.google.com", "/uc", "export", "id"},
@@ -173,6 +176,25 @@ public final class RequestUtil {
      * @return The salted hash of the resolved client IP.
      */
     public static @NonNull String hashClientIp(@NonNull HttpServletRequest request, @NonNull String context) {
+        // Tenant authentication in the filter and the provider's rate limit both need this for one request
+        if (request.getAttribute(HASHED_IP_ATTRIBUTE) instanceof String cached) {
+            return cached;
+        }
+
+        String hashedIp = resolveAndHashClientIp(request, context);
+        request.setAttribute(HASHED_IP_ATTRIBUTE, hashedIp);
+        return hashedIp;
+    }
+
+    /**
+     * Resolves the client IP from the request and returns its salted hash; see {@link #hashClientIp}.
+     *
+     * @param request The incoming request.
+     * @param context A short label for log correlation.
+     * @return The salted hash of the resolved client IP.
+     */
+    private static @NonNull String resolveAndHashClientIp(@NonNull HttpServletRequest request,
+                                                          @NonNull String context) {
         String headerIp = trustedRealIpHeader(request);
         String realIp = normalizeClientIp(headerIp);
 
