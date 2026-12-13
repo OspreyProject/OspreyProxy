@@ -38,7 +38,9 @@ public class StatusCodeException extends RuntimeException {
      */
     @SuppressWarnings("NestedMethodCall")
     public StatusCodeException(@NonNull ResponseEntity<String> status) {
-        super(String.valueOf(status.getStatusCode().value()));
+        // No stack trace: this is a routine rejection that every handler reads only for its status, and a
+        // flood of rejected requests would otherwise walk the deep servlet stack once per request
+        super(String.valueOf(status.getStatusCode().value()), null, false, false);
         this.status = status;
     }
 }
