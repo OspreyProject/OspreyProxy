@@ -1015,17 +1015,13 @@ public final class LocalListUtil {
             return;
         }
 
-        String normalized = normalizeListEntry(rawEntry);
+        for (String normalized : normalizeListEntries(rawEntry)) {
+            if (!destination.contains(normalized) && destination.size() >= MAX_DOMAINS) {
+                throw new IllegalStateException("List exceeds " + MAX_DOMAINS + " unique domains");
+            }
 
-        if (normalized == null) {
-            return;
+            destination.add(normalized);
         }
-
-        if (!destination.contains(normalized) && destination.size() >= MAX_DOMAINS) {
-            throw new IllegalStateException("List exceeds " + MAX_DOMAINS + " unique domains");
-        }
-
-        destination.add(normalized);
     }
 
     /**
@@ -1064,16 +1060,17 @@ public final class LocalListUtil {
     }
 
     /**
-     * Normalizes one plain list entry, URL, or hosts-file line.
+     * Normalizes one plain list entry, URL, or hosts-file line. A hosts-file line maps its address
+     * to every hostname after it, so each of them becomes an entry.
      *
      * @param rawEntry The raw entry.
-     * @return The normalized hostname or URL path, or {@code null} if the entry should be ignored.
+     * @return The normalized hostnames or URL paths, empty if the line should be ignored.
      */
-    private static @Nullable String normalizeListEntry(@NonNull String rawEntry) {
+    private static @NonNull List<String> normalizeListEntries(@NonNull String rawEntry) {
         String entry = rawEntry.strip();
 
         if (entry.isEmpty() || entry.charAt(0) == '#') {
-            return null;
+            return List.of();
         }
 
         int commentIndex = entry.indexOf('#');
@@ -1084,17 +1081,51 @@ public final class LocalListUtil {
 
         int whitespaceIndex = firstWhitespaceIndex(entry);
 
-        if (whitespaceIndex >= 0) {
-            String first = entry.substring(0, whitespaceIndex);
-            String remainder = entry.substring(whitespaceIndex).strip();
-
-            if (looksLikeHostsFileAddress(first)) {
-                int nextWhitespace = firstWhitespaceIndex(remainder);
-                entry = nextWhitespace >= 0 ? remainder.substring(0, nextWhitespace) : remainder;
-            } else {
-                entry = first;
-            }
+        if (whitespaceIndex < 0) {
+            return normalizedOrEmpty(entry);
         }
+
+        String first = entry.substring(0, whitespaceIndex);
+
+        if (!looksLikeHostsFileAddress(first)) {
+            return normalizedOrEmpty(first);
+        }
+
+        List<String> normalized = new ArrayList<>(2);
+        String remainder = entry.substring(whitespaceIndex).strip();
+
+        while (!remainder.isEmpty()) {
+            int nextWhitespace = firstWhitespaceIndex(remainder);
+            String hostname = nextWhitespace >= 0 ? remainder.substring(0, nextWhitespace) : remainder;
+            String value = normalizeSingleEntry(hostname);
+
+            if (value != null) {
+                normalized.add(value);
+            }
+
+            remainder = nextWhitespace >= 0 ? remainder.substring(nextWhitespace).strip() : "";
+        }
+        return normalized;
+    }
+
+    /**
+     * Normalizes a single entry into a one-element list, or an empty list when it is unusable.
+     *
+     * @param entry The entry, with comments and other columns already removed.
+     * @return The normalized entry as a list.
+     */
+    private static @NonNull List<String> normalizedOrEmpty(@NonNull String entry) {
+        String normalized = normalizeSingleEntry(entry);
+        return normalized == null ? List.of() : List.of(normalized);
+    }
+
+    /**
+     * Normalizes a single URL or hostname entry.
+     *
+     * @param entry The entry, with comments and other columns already removed.
+     * @return The normalized hostname or URL path, or {@code null} if the entry should be ignored.
+     */
+    private static @Nullable String normalizeSingleEntry(@NonNull String entry) {
         if (entry.contains("://")) {
             return normalizeUrlEntry(entry);
         }

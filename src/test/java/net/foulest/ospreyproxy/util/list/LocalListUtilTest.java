@@ -187,6 +187,14 @@ class LocalListUtilTest {
     }
 
     @Test
+    void hostsFileLinesKeepEveryHostnameTheyList() {
+        Set<String> text = (Set<String>) invoke("parsePlainText", new Class<?>[]{InputStream.class},
+                stream("0.0.0.0 first.example second.example\tthird.example # trailing note\n"));
+
+        assertThat(text).containsExactlyInAnyOrder("first.example", "second.example", "third.example");
+    }
+
+    @Test
     void jsonParserHandlesStringsObjectsNullsAndNestedValues() {
         Set<String> strings = (Set<String>) invoke("parseJson", new Class<?>[]{InputStream.class, String.class},
                 stream("[null,\"WWW.Example.COM\",\"https://path.test/a/\"]"), null);
@@ -235,14 +243,15 @@ class LocalListUtilTest {
                 .isEqualTo("example.com/a");
         assertThat(invoke("normalizeUrlForLookup", new Class<?>[]{String.class}, " / ")).isNull();
         assertThat(invoke("normalizeUrlForLookup", new Class<?>[]{String.class}, "host\\path")).isNull();
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "# comment")).isNull();
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "  .WWW.Example.COM.  # note"))
-                .isEqualTo("example.com");
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "127.0.0.1 host.test trailing"))
-                .isEqualTo("host.test");
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "127.00.0.1 host.test"))
-                .isEqualTo("127.00.0.1");
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "http:///missing-host")).isNull();
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "# comment")).isEqualTo(List.of());
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "  .WWW.Example.COM.  # note"))
+                .isEqualTo(List.of("example.com"));
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "127.0.0.1 host.test trailing"))
+                .isEqualTo(List.of("host.test"));
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "127.00.0.1 host.test"))
+                .isEqualTo(List.of("127.00.0.1"));
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "http:///missing-host"))
+                .isEqualTo(List.of());
         assertThat(invoke("normalizeHostnameEntry", new Class<?>[]{String.class}, "com")).isNull();
         assertThat(invoke("normalizeHostnameEntry", new Class<?>[]{String.class}, "a".repeat(254) + ".com")).isNull();
         assertThat(invoke("normalizeUrlEntry", new Class<?>[]{String.class}, "https://www.example.com/"))
@@ -514,13 +523,13 @@ class LocalListUtilTest {
                 .isEqualTo("example.com/a");
         assertThat(invoke("normalizeUrlForLookup", new Class<?>[]{String.class}, "http://")).isNull();
         assertThat(invoke("normalizeUrlForLookup", new Class<?>[]{String.class}, "example.com space")).isNull();
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "value.example # comment"))
-                .isEqualTo("value.example");
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "value.example#"))
-                .isEqualTo("value.example");
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "#")).isNull();
-        assertThat(invoke("normalizeListEntry", new Class<?>[]{String.class}, "localhost host.test"))
-                .isEqualTo("host.test");
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "value.example # comment"))
+                .isEqualTo(List.of("value.example"));
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "value.example#"))
+                .isEqualTo(List.of("value.example"));
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "#")).isEqualTo(List.of());
+        assertThat(invoke("normalizeListEntries", new Class<?>[]{String.class}, "localhost host.test"))
+                .isEqualTo(List.of("host.test"));
         assertThat(invoke("normalizeUrlEntry", new Class<?>[]{String.class}, "https:///missing")).isNull();
         assertThat(invoke("normalizeUrlEntry", new Class<?>[]{String.class}, "https://example.com/"))
                 .isEqualTo("example.com");
