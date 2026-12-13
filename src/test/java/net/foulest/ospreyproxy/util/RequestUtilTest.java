@@ -448,6 +448,16 @@ class RequestUtilTest {
     }
 
     @Test
+    void reconstructUriKeepsTheIdentifyingQueryOfAWwwHost() throws Exception {
+        // ProxyHandler passes the host as validateHost returns it, which keeps a leading www.
+        URI input = new URI("https://www.google.com/share.google?q=AbC123&utm_source=x");
+
+        Assertions.assertThat(RequestUtil.reconstructURI(input, "www.google.com", "https",
+                        unlimitedProvider(), PROVIDER_NAME, HASHED_IP).toString())
+                .isEqualTo("https://www.google.com/share.google?q=AbC123");
+    }
+
+    @Test
     void reconstructUriNormalizesPathsQueriesPortsAndIpv6Authorities() throws Exception {
         Provider provider = unlimitedProvider();
 

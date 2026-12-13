@@ -758,7 +758,8 @@ public final class RequestUtil {
      * ones are emitted in the rule's key order so the canonical form stays stable regardless of the
      * input ordering.
      *
-     * @param host     The normalized (lowercased, {@code www.}-stripped) host.
+     * @param host     The lowercased host. A leading {@code www.} is ignored, since the extension
+     *                 path passes the host as {@link #validateHost} returns it, with {@code www.} kept.
      * @param path     The normalized path with any trailing slash already removed.
      * @param rawQuery The raw (still percent-encoded) query string, or {@code null}.
      * @return The retained query suffix beginning with {@code ?} (e.g. {@code ?export=download&id=...}),
@@ -770,10 +771,11 @@ public final class RequestUtil {
             return "";
         }
 
+        String ruleHost = host.startsWith("www.") ? host.substring(4) : host;
         String[] keys = null;
 
         for (String[] rule : QUERY_RETENTION_RULES) {
-            if (rule[0].equals(host) && rule[1].equals(path)) {
+            if (rule[0].equals(ruleHost) && rule[1].equals(path)) {
                 keys = rule;
                 break;
             }
