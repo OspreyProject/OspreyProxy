@@ -505,6 +505,7 @@ class LocalListUtilTest {
                 Descriptor.OPEN_PHISH, "https://feed.test/slow", response(429, null, null, null, null,
                         "Retry-After", "11")));
 
+        nextFetchSlot().set(0L);
         invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.OPEN_PHISH);
 
         putSnapshot(Descriptor.OPEN_PHISH, Set.of("old.example"));
@@ -513,6 +514,7 @@ class LocalListUtilTest {
         perUrlCache().get(Descriptor.OPEN_PHISH).put(url, new FetchResult(Set.of("old.example"), "previous", null));
         setStaticFinalField("FETCH_CLIENT", responseClient(new ArrayList<>(),
                 List.of(response(200, "text/plain", "new.example\n", "new-etag", null))));
+        nextFetchSlot().set(0L);
 
         invoke("fetchAndUpdate", new Class<?>[]{Descriptor.class}, Descriptor.OPEN_PHISH);
 
