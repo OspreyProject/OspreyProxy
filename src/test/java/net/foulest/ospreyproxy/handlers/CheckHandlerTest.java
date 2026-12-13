@@ -21,6 +21,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.http.HttpClient;
@@ -31,6 +32,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
@@ -40,6 +42,26 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.mockito.Mockito.*;
 
 class CheckHandlerTest {
+
+    @Test
+    void theAsyncTimeoutOutlastsTheScanDeadlinePlusTheLongestPersist() throws IOException {
+        // A scan streams until its deadline and then persists, which can wait for a pooled store
+        // connection and then for SQLite's busy timeout. Spring interrupts a streaming body that
+        // outlives the async timeout, which would drop that persist.
+        Properties properties = new Properties();
+
+        try (InputStream in = CheckHandler.class.getResourceAsStream("/application.properties")) {
+            Assertions.assertThat(in).isNotNull();
+            properties.load(in);
+        }
+
+        long deadlineMillis = Long.parseLong(properties.getProperty("osprey.check.deadline-seconds", "12")) * 1000L;
+        long busyMillis = Long.parseLong(properties.getProperty("osprey.store.busy-timeout-millis", "5000"));
+        long connectionWaitMillis = Math.max(250L, busyMillis);
+        long asyncTimeoutMillis = Long.parseLong(properties.getProperty("spring.mvc.async.request-timeout"));
+
+        Assertions.assertThat(asyncTimeoutMillis).isGreaterThan(deadlineMillis + connectionWaitMillis + busyMillis);
+    }
 
     @Test
     void prepareNormalizesPublicUrlsAndRejectsUnsafeInputs() {
