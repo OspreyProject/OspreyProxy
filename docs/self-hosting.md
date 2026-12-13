@@ -87,8 +87,8 @@ The store is a properties file kept outside the repository. Give it mode `0600` 
 `docs/tenants.example.properties` for the full format. In short:
 
 ```properties
-tenant.acme.keys=osp_live_9f8a4c2be1d74f06a3c5e2b1d0f7a8c6
-tenant.globex.keys=osp_live_44de...,osp_live_1122...
+tenant.acme.keys=<generated-key>
+tenant.globex.keys=<generated-key-1>,<generated-key-2>
 tenant.globex.rate.sustained-capacity=1200
 ```
 
