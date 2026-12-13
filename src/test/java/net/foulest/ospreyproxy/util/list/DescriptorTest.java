@@ -16,6 +16,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class DescriptorTest {
 
+    // Key tests point AA419 at this variable and value instead of a real one, so a failing assertion
+    // can never print a secret from the developer's or CI runner's environment
+    private static final String SYNTHETIC_KEY_VARIABLE = "OSPREYPROXY_DESCRIPTOR_SYNTHETIC_KEY_TEST";
+    private static final String SYNTHETIC_KEY = "synthetic-test-key-0123";
+
     @Test
     void descriptorMetadataMatchesTheConfiguredFeeds() {
         assertThat(Descriptor.values())
@@ -55,63 +60,41 @@ class DescriptorTest {
         assertThat(Descriptor.PHISHUNT_IO.redactUrl("https://phishunt.io/feed.txt"))
                 .isEqualTo("https://phishunt.io/feed.txt");
 
-        String key = System.getenv("AA419_API_KEY");
-
-        if (key != null && !key.isBlank()) {
-            assertThat(Descriptor.AA419.redactUrl("https://x.test/" + key + "/hostfile.txt"))
-                    .doesNotContain(key).contains("***");
-        }
+        withSyntheticKey(() -> assertThat(Descriptor.AA419.redactUrl("https://x.test/" + SYNTHETIC_KEY + "/hostfile.txt"))
+                .doesNotContain(SYNTHETIC_KEY).contains("***"));
     }
 
     @Test
-    void keyDependentDescriptorsReflectTheActualProcessEnvironment() {
-        assertThat(Descriptor.AA419.getResolvedUrls())
-                .isEqualTo(expectedResolvedUrls(Descriptor.AA419));
-        assertThat(Descriptor.AA419.getAuthHeaderValue())
-                .isEqualTo(expectedHeaderValue(Descriptor.AA419));
+    void keyDependentDescriptorsReflectTheProcessEnvironment() {
+        withSyntheticKey(() -> {
+            assertThat(Descriptor.AA419.getResolvedUrls())
+                    .isEqualTo(expectedResolvedUrls(Descriptor.AA419));
+            assertThat(Descriptor.AA419.getAuthHeaderValue())
+                    .isEqualTo(expectedHeaderValue(Descriptor.AA419));
+        });
     }
 
     @Test
     void configuredKeyResolvesUrlsAndAuthenticationHeader() {
-        Map.Entry<String, String> environment = System.getenv().entrySet().stream()
-                .filter(entry -> !entry.getValue().isBlank())
-                .findFirst()
-                .orElseThrow();
-        String originalAa419KeyVariable = instanceField(Descriptor.AA419, "apiKeyEnvVar");
-
-        try {
-            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", environment.getKey());
-
-            assertThat(Descriptor.AA419.getAuthHeaderValue()).isEqualTo(environment.getValue());
+        withSyntheticKey(() -> {
+            assertThat(Descriptor.AA419.getAuthHeaderValue()).isEqualTo(SYNTHETIC_KEY);
             assertThat(Descriptor.AA419.getResolvedUrls()).isEqualTo(Descriptor.AA419.getUrls());
-        } finally {
-            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
-        }
+        });
     }
 
     @Test
     void redactReplacesTheResolvedKeyAndLeavesKeylessDescriptorsUntouched() {
-        Map.Entry<String, String> environment = System.getenv().entrySet().stream()
-                .filter(entry -> entry.getValue().length() > 3)
-                .findFirst()
-                .orElseThrow();
-        String originalAa419KeyVariable = instanceField(Descriptor.AA419, "apiKeyEnvVar");
-
-        try {
-            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", environment.getKey());
-
-            String leaked = "https://x.test/" + environment.getValue() + "/list";
+        withSyntheticKey(() -> {
+            String leaked = "https://x.test/" + SYNTHETIC_KEY + "/list";
             assertThat(Descriptor.AA419.redact(leaked))
-                    .doesNotContain(environment.getValue())
+                    .doesNotContain(SYNTHETIC_KEY)
                     .contains("%api_key%");
             assertThat(Descriptor.AA419.redact("Timeout for " + leaked))
-                    .doesNotContain(environment.getValue());
+                    .doesNotContain(SYNTHETIC_KEY);
             assertThat(Descriptor.AA419.redactUrl(leaked))
-                    .doesNotContain(environment.getValue())
+                    .doesNotContain(SYNTHETIC_KEY)
                     .contains("***");
-        } finally {
-            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
-        }
+        });
 
         assertThat(Descriptor.OPEN_PHISH.redact("https://example.test/list")).isEqualTo("https://example.test/list");
     }
@@ -160,6 +143,35 @@ class DescriptorTest {
             } else {
                 caseInsensitiveEnvironment.put(blankKeyVariable, originalCaseInsensitiveBlankKeyValue);
             }
+        }
+    }
+
+    /**
+     * Runs a check with AA419 reading {@link #SYNTHETIC_KEY} from {@link #SYNTHETIC_KEY_VARIABLE}, then
+     * restores the descriptor and both environment views.
+     */
+    private static void withSyntheticKey(Runnable check) {
+        Map<String, String> environment = mutableEnvironment();
+        Map<String, String> caseInsensitiveEnvironment = caseInsensitiveEnvironment();
+        String originalValue = environment.put(SYNTHETIC_KEY_VARIABLE, SYNTHETIC_KEY);
+        String originalCaseInsensitiveValue = caseInsensitiveEnvironment.put(SYNTHETIC_KEY_VARIABLE, SYNTHETIC_KEY);
+        String originalAa419KeyVariable = instanceField(Descriptor.AA419, "apiKeyEnvVar");
+
+        try {
+            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", SYNTHETIC_KEY_VARIABLE);
+            check.run();
+        } finally {
+            setInstanceField(Descriptor.AA419, "apiKeyEnvVar", originalAa419KeyVariable);
+            restore(environment, originalValue);
+            restore(caseInsensitiveEnvironment, originalCaseInsensitiveValue);
+        }
+    }
+
+    private static void restore(Map<String, String> environment, String originalValue) {
+        if (originalValue == null) {
+            environment.remove(SYNTHETIC_KEY_VARIABLE);
+        } else {
+            environment.put(SYNTHETIC_KEY_VARIABLE, originalValue);
         }
     }
 
