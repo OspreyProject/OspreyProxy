@@ -164,7 +164,7 @@ public class CheckHandler {
                         @Value("${osprey.check.deadline-seconds:12}") long deadlineSeconds) {
         this(proxyHandler, providers, storeProvider, freshnessSeconds, turnstileEnabled, turnstileSecret,
                 turnstileVerifyUrl, turnstileTimeoutSeconds, burstCapacity, burstWindowSeconds, sustainedCapacity,
-                sustainedWindowSeconds, deadlineSeconds, HttpClient.newBuilder()
+                sustainedWindowSeconds, Duration.ofSeconds(deadlineSeconds), HttpClient.newBuilder()
                         .connectTimeout(Duration.ofSeconds(turnstileTimeoutSeconds))
                         .build());
     }
@@ -181,7 +181,7 @@ public class CheckHandler {
                  long burstWindowSeconds,
                  long sustainedCapacity,
                  long sustainedWindowSeconds,
-                 long deadlineSeconds,
+                 @NonNull Duration deadline,
                  @NonNull HttpClient turnstileClient) {
         this.proxyHandler = proxyHandler;
         this.providers = List.copyOf(providers);
@@ -204,7 +204,7 @@ public class CheckHandler {
                 .refillGreedy(sustainedCapacity, Duration.ofSeconds(sustainedWindowSeconds))
                 .build();
 
-        deadlineMillis = Duration.ofSeconds(deadlineSeconds).toMillis();
+        deadlineMillis = deadline.toMillis();
 
         if (turnstileEnabled && turnstileSecret.isBlank()) {
             log.warn("[check] Turnstile is enabled but no secret is configured; all scans will be rejected");

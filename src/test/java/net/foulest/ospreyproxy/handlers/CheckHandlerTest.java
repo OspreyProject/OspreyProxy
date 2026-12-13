@@ -43,6 +43,10 @@ import static org.mockito.Mockito.*;
 
 class CheckHandlerTest {
 
+    // Deadline tests use a short scan deadline and a provider call that clearly outlasts it
+    private static final Duration SHORT_DEADLINE = Duration.ofMillis(50);
+    private static final long STRAGGLER_MILLIS = 300L;
+
     @Test
     void theAsyncTimeoutOutlastsTheScanDeadlinePlusTheLongestPersist() throws IOException {
         // A scan streams until its deadline and then persists, which can wait for a pooled store
@@ -341,7 +345,7 @@ class CheckHandlerTest {
     void checkAppliesTheSustainedRateLimitAfterTheBurstLimitPasses() {
         ObjectProvider<ScanStore> storeProvider = storeProvider(null);
         CheckHandler handler = new CheckHandler(mock(ProxyHandler.class), List.of(), storeProvider, 60,
-                false, "", "http://unused", 5, 2, 3600, 1, 3600, 1, mock(HttpClient.class));
+                false, "", "http://unused", 5, 2, 3600, 1, 3600, Duration.ofSeconds(1), mock(HttpClient.class));
         HttpServletRequest request = request();
         handler.check(new CheckRequest("example.com", null, false), request);
 
@@ -358,7 +362,7 @@ class CheckHandlerTest {
         when(response.statusCode()).thenReturn(200);
         when(response.body()).thenReturn("{\"success\":true}");
         when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
-        CheckHandler handler = handler(null, List.of(), 5, mock(ProxyHandler.class), true, "secret", client, 1);
+        CheckHandler handler = handler(null, List.of(), 5, mock(ProxyHandler.class), true, "secret", client, Duration.ofSeconds(1));
         HttpServletRequest request = request();
         // X-Real-IP is honored only from a trusted (loopback by default) proxy peer
         when(request.getRemoteAddr()).thenReturn("127.0.0.1");
@@ -404,7 +408,7 @@ class CheckHandlerTest {
         when(interruptedClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenThrow(new InterruptedException("interrupted"));
         CheckHandler interrupted = handler(null, List.of(), 5, mock(ProxyHandler.class),
-                true, "secret", interruptedClient, 1);
+                true, "secret", interruptedClient, Duration.ofSeconds(1));
         try {
             Assertions.assertThat(invokeInstance(interrupted, "verifyTurnstile",
                     new Class[]{String.class, HttpServletRequest.class}, "captcha", request())).isEqualTo(false);
@@ -416,7 +420,7 @@ class CheckHandlerTest {
         HttpClient failedClient = mock(HttpClient.class);
         when(failedClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenThrow(new IOException("unavailable"));
-        CheckHandler failed = handler(null, List.of(), 5, mock(ProxyHandler.class), true, "secret", failedClient, 1);
+        CheckHandler failed = handler(null, List.of(), 5, mock(ProxyHandler.class), true, "secret", failedClient, Duration.ofSeconds(1));
         Assertions.assertThat(invokeInstance(failed, "verifyTurnstile",
                 new Class[]{String.class, HttpServletRequest.class}, "captcha", request())).isEqualTo(false);
     }
@@ -435,17 +439,17 @@ class CheckHandlerTest {
         Provider deadlineProvider = provider("deadline");
         ProxyHandler slowProxy = mock(ProxyHandler.class);
         when(slowProxy.resolveForCheck(eq(deadlineProvider), any())).thenAnswer(ignored -> {
-            Thread.sleep(1_100L);
+            Thread.sleep(STRAGGLER_MILLIS);
             return LookupVerdict.ALLOWED;
         });
-        CheckHandler deadline = handler(null, List.of(deadlineProvider), 5, slowProxy, false, "", mock(HttpClient.class), 1);
+        CheckHandler deadline = handler(null, List.of(deadlineProvider), 5, slowProxy, false, "", mock(HttpClient.class), SHORT_DEADLINE);
         deadline.check(new CheckRequest("example.com", null, false), request()).getBody().writeTo(new ByteArrayOutputStream());
 
         Provider failingProvider = provider("failed-future");
         when(failingProvider.getDisplayName()).thenThrow(new IllegalStateException("display unavailable"));
         ProxyHandler failingProxy = mock(ProxyHandler.class);
         when(failingProxy.resolveForCheck(eq(failingProvider), any())).thenThrow(new IllegalStateException("upstream unavailable"));
-        CheckHandler failedFuture = handler(null, List.of(failingProvider), 5, failingProxy, false, "", mock(HttpClient.class), 1);
+        CheckHandler failedFuture = handler(null, List.of(failingProvider), 5, failingProxy, false, "", mock(HttpClient.class), Duration.ofSeconds(1));
         failedFuture.check(new CheckRequest("example.com", null, false), request()).getBody().writeTo(new ByteArrayOutputStream());
 
         ScanStore store = mock(ScanStore.class);
@@ -453,11 +457,11 @@ class CheckHandlerTest {
         ProxyHandler allowedProxy = mock(ProxyHandler.class);
         when(allowedProxy.resolveForCheck(eq(allowedProvider), any()))
                 .thenReturn(LookupVerdict.ALLOWED);
-        CheckHandler persistent = handler(store, List.of(allowedProvider), 5, allowedProxy, false, "", mock(HttpClient.class), 1);
+        CheckHandler persistent = handler(store, List.of(allowedProvider), 5, allowedProxy, false, "", mock(HttpClient.class), Duration.ofSeconds(1));
         persistent.check(new CheckRequest("example.com", null, true), request()).getBody().writeTo(new ByteArrayOutputStream());
         verify(store).upsert(any(ScanRecord.class));
 
-        CheckHandler degraded = handler(store, List.of(), 5, mock(ProxyHandler.class), false, "", mock(HttpClient.class), 0);
+        CheckHandler degraded = handler(store, List.of(), 5, mock(ProxyHandler.class), false, "", mock(HttpClient.class), Duration.ZERO);
         degraded.check(new CheckRequest("example.com", null, true), request()).getBody().writeTo(new ByteArrayOutputStream());
         verify(store, times(1)).upsert(any(ScanRecord.class));
     }
@@ -470,7 +474,7 @@ class CheckHandlerTest {
         ProxyHandler slowProxy = mock(ProxyHandler.class);
         when(slowProxy.resolveForCheck(eq(slowProvider), any())).thenAnswer(ignored -> {
             try {
-                Thread.sleep(1_500L);
+                Thread.sleep(STRAGGLER_MILLIS);
             } catch (InterruptedException e) {
                 interrupted.set(true);
             } finally {
@@ -479,7 +483,7 @@ class CheckHandlerTest {
             return LookupVerdict.ALLOWED;
         });
 
-        CheckHandler handler = handler(null, List.of(slowProvider), 5, slowProxy, false, "", mock(HttpClient.class), 1);
+        CheckHandler handler = handler(null, List.of(slowProvider), 5, slowProxy, false, "", mock(HttpClient.class), SHORT_DEADLINE);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         handler.check(new CheckRequest("example.com", null, false), request()).getBody().writeTo(output);
 
@@ -493,7 +497,7 @@ class CheckHandlerTest {
     void streamingWithAnImmediateDeadlineMarksProvidersAsFailed() throws Exception {
         Provider provider = provider("immediate");
         CheckHandler handler = handler(null, List.of(provider), 5, mock(ProxyHandler.class),
-                false, "", mock(HttpClient.class), 0);
+                false, "", mock(HttpClient.class), Duration.ZERO);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
 
         handler.check(new CheckRequest("example.com", null, false), request()).getBody().writeTo(output);
@@ -645,15 +649,15 @@ class CheckHandlerTest {
 
     @SuppressWarnings("unchecked")
     private static CheckHandler handler(ScanStore store, List<Provider> providers, long capacity, ProxyHandler proxy) {
-        return handler(store, providers, capacity, proxy, false, "", mock(HttpClient.class), 1);
+        return handler(store, providers, capacity, proxy, false, "", mock(HttpClient.class), Duration.ofSeconds(1));
     }
 
     private static CheckHandler handler(ScanStore store, List<Provider> providers, long capacity, ProxyHandler proxy,
                                         boolean turnstileEnabled, String turnstileSecret, HttpClient client,
-                                        long deadlineSeconds) {
+                                        Duration deadline) {
         ObjectProvider<ScanStore> storeProvider = storeProvider(store);
         return new CheckHandler(proxy, providers, storeProvider, 60, turnstileEnabled, turnstileSecret, "http://unused",
-                7, capacity, 3600, 100, 3600, deadlineSeconds, client);
+                7, capacity, 3600, 100, 3600, deadline, client);
     }
 
     @SuppressWarnings("unchecked")
