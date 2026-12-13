@@ -496,8 +496,14 @@ public class ProxyHandler {
                     log.warn("[{}] Result for '{}': {}", providerName, forwardUrl, verdict.primary().getValue());
                 }
 
-                // Record success so the circuit breaker counts this call in its sliding window
-                circuitBreaker.recordSuccess(providerName, durationNanos);
+                // Every provider interpreter returns FAILED for a body it cannot read (an error page
+                // served with HTTP 200, a changed schema), so that counts toward the breaker like a 5xx
+                if (verdict.isFailed()) {
+                    circuitBreaker.recordFailure(providerName, durationNanos, new IOException("Unusable response body"));
+                } else {
+                    circuitBreaker.recordSuccess(providerName, durationNanos);
+                }
+
                 outcomeRecorded.set(true);
 
                 // Caches the result for future requests

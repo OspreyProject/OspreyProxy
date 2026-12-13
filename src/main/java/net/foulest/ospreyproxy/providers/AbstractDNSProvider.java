@@ -157,29 +157,56 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
                     ? DNSUtil.encodeHostParam(host)
                     : DNSUtil.buildBase64Query(host));
 
+            long startNanos = System.nanoTime();
+
+            // fetchBytes records failures but not success: a 200 the resolver filled with something that
+            // is not a DNS answer counts toward the breaker, so success is recorded only once it is understood
             if (MESSAGE_RESPONSE_FORMATS.contains(format)) {
                 byte[] response = fetchBytes(encodedUrl, Accept.DNS_MESSAGE, displayName, outcomeRecorded);
 
-                if (response == null || !isUsableMessage(response)) {
-                    if (response != null) {
-                        log.warn("[{}] DNS response is not a usable answer (RCODE {})",
-                                displayName, response.length >= 4 ? response[3] & 0x0F : -1);
-                    }
+                if (response == null) {
                     return LookupResult.FAILED;
                 }
-                return interpret(response, (Map<String, Object>) null);
+
+                if (!isDnsResponse(response)) {
+                    log.warn("[{}] DNS response is not a DNS message ({} bytes)", displayName, response.length);
+                    recordMalformed(displayName, startNanos, outcomeRecorded);
+                    return LookupResult.FAILED;
+                }
+
+                int rcode = response[3] & 0x0F;
+
+                if (!isAnswerRcode(rcode)) {
+                    log.warn("[{}] DNS response is not a usable answer (RCODE {})", displayName, rcode);
+                    recordAnswered(displayName, startNanos, outcomeRecorded);
+                    return LookupResult.FAILED;
+                }
+                return interpretAndRecord(response, null, displayName, startNanos, outcomeRecorded);
             }
 
-            Map<String, Object> response = fetchDnsJson(encodedUrl, displayName, outcomeRecorded);
+            byte[] body = fetchBytes(encodedUrl, Accept.DNS_JSON, displayName, outcomeRecorded);
 
-            if (response.isEmpty() || !isUsableJson(response)) {
-                if (!response.isEmpty()) {
-                    log.warn("[{}] DNS response is not a usable answer (Status {})",
-                            displayName, response.get("Status"));
-                }
+            if (body == null) {
                 return LookupResult.FAILED;
             }
-            return interpret(null, response);
+
+            Map<String, Object> response = parseDnsJson(body, displayName);
+
+            if (response == null || !(response.get("Status") instanceof Number status)) {
+                if (response != null) {
+                    log.warn("[{}] DNS JSON response has no numeric Status", displayName);
+                }
+
+                recordMalformed(displayName, startNanos, outcomeRecorded);
+                return LookupResult.FAILED;
+            }
+
+            if (!isAnswerRcode(status.intValue())) {
+                log.warn("[{}] DNS response is not a usable answer (Status {})", displayName, status);
+                recordAnswered(displayName, startNanos, outcomeRecorded);
+                return LookupResult.FAILED;
+            }
+            return interpretAndRecord(null, response, displayName, startNanos, outcomeRecorded);
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             log.warn("[{}] Failed to perform lookup ({})", displayName, e.getClass().getName(), e);
             return LookupResult.FAILED;
@@ -187,32 +214,82 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
     }
 
     /**
-     * Checks that a wire-format response is a real answer rather than a resolver error. Only NOERROR
-     * and NXDOMAIN are answers (filtering resolvers signal a block with either); SERVFAIL, REFUSED and
-     * the other codes mean the resolver did not evaluate the name, so they must not be reported as clean.
+     * Checks that a wire-format body is a DNS response at all: a full 12-byte header with the QR
+     * (response) bit set. Anything else means the resolver is misbehaving.
      *
-     * @param response The raw DNS message.
-     * @return {@code true} if the message is a response with a NOERROR or NXDOMAIN RCODE.
+     * @param response The raw body.
+     * @return {@code true} if the body starts with a DNS response header.
      */
-    private static boolean isUsableMessage(byte @NonNull [] response) {
-        if (response.length < 12 || (response[2] & 0x80) == 0) {
-            return false;
-        }
-        return isAnswerRcode(response[3] & 0x0F);
+    private static boolean isDnsResponse(byte @NonNull [] response) {
+        return response.length >= 12 && (response[2] & 0x80) != 0;
     }
 
     /**
-     * Checks that a DNS JSON response carries a NOERROR or NXDOMAIN {@code Status}.
+     * Whether an RCODE (or DNS JSON {@code Status}) is a real answer. Only NOERROR and NXDOMAIN are
+     * answers (filtering resolvers signal a block with either); SERVFAIL, REFUSED and the other codes
+     * mean the resolver did not evaluate the name, so they must not be reported as clean. They are
+     * still well-formed replies about that one name, so they do not count against the resolver.
      *
-     * @param response The parsed DNS JSON response.
-     * @return {@code true} if {@code Status} is present and is an answer code.
+     * @param rcode The response code.
+     * @return {@code true} for NOERROR or NXDOMAIN.
      */
-    private static boolean isUsableJson(@NonNull Map<String, Object> response) {
-        return response.get("Status") instanceof Number status && isAnswerRcode(status.intValue());
-    }
-
     private static boolean isAnswerRcode(int rcode) {
         return rcode == 0 || rcode == 3;
+    }
+
+    /**
+     * Interprets a well-formed answer and records the call's outcome: success once the provider has
+     * read it, failure if its interpreter cannot (a truncated or garbled answer section).
+     *
+     * @param rawBytes The wire-format answer, or {@code null} for JSON providers.
+     * @param jsonResponse The parsed JSON answer, or {@code null} for wire-format providers.
+     * @param displayName The provider name for the breaker.
+     * @param startNanos When the fetch started.
+     * @param outcomeRecorded Set once the outcome has been recorded with the circuit breaker.
+     * @return The interpreted result.
+     */
+    private LookupResult interpretAndRecord(byte @Nullable [] rawBytes,
+                                            @Nullable Map<String, Object> jsonResponse,
+                                            @NonNull String displayName,
+                                            long startNanos,
+                                            @NonNull AtomicBoolean outcomeRecorded) {
+        LookupResult result;
+
+        try {
+            result = interpret(rawBytes, jsonResponse);
+        } catch (RuntimeException | Error e) {
+            circuitBreakerService.recordFailure(displayName, System.nanoTime() - startNanos, e);
+            outcomeRecorded.set(true);
+            throw e;
+        }
+
+        recordAnswered(displayName, startNanos, outcomeRecorded);
+        return result;
+    }
+
+    /**
+     * Records a reply the resolver gave in a well-formed DNS shape as a success.
+     *
+     * @param displayName The provider name for the breaker.
+     * @param startNanos When the fetch started.
+     * @param outcomeRecorded Set once the outcome has been recorded with the circuit breaker.
+     */
+    private void recordAnswered(@NonNull String displayName, long startNanos, @NonNull AtomicBoolean outcomeRecorded) {
+        circuitBreakerService.recordSuccess(displayName, System.nanoTime() - startNanos);
+        outcomeRecorded.set(true);
+    }
+
+    /**
+     * Records an HTTP 200 whose body is not a DNS reply as a failure, like a wrong Content-Type.
+     *
+     * @param displayName The provider name for the breaker.
+     * @param startNanos When the fetch started.
+     * @param outcomeRecorded Set once the outcome has been recorded with the circuit breaker.
+     */
+    private void recordMalformed(@NonNull String displayName, long startNanos, @NonNull AtomicBoolean outcomeRecorded) {
+        circuitBreakerService.recordFailure(displayName, System.nanoTime() - startNanos,
+                new IOException("Malformed DNS response"));
+        outcomeRecorded.set(true);
     }
 
     /**
@@ -265,37 +342,30 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
     }
 
     /**
-     * Fetches a DNS JSON response from the given URL and parses it into a map.
+     * Parses a DNS JSON body into a map.
      *
-     * @param url             The full URL to fetch.
-     * @param displayName     The provider name for logging.
-     * @param outcomeRecorded Set once a success or failure has been recorded with the circuit breaker.
-     * @return A map representing the parsed JSON response, or an empty map on failure.
+     * @param body        The response body.
+     * @param displayName The provider name for logging.
+     * @return The parsed object, or {@code null} if the body is not a JSON object.
      */
-    @SuppressWarnings("NestedMethodCall")
-    private @NonNull Map<String, Object> fetchDnsJson(@NonNull String url, @NonNull String displayName,
-                                                      @NonNull AtomicBoolean outcomeRecorded) {
-        byte[] body = fetchBytes(url, Accept.DNS_JSON, displayName, outcomeRecorded);
-
-        if (body == null) {
-            return Map.of();
-        }
-
+    private static @Nullable Map<String, Object> parseDnsJson(byte @NonNull [] body, @NonNull String displayName) {
         try {
             return JacksonUtil.MAPPER.readValue(body, JacksonUtil.MAP_TYPE_OBJECT);
         } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
             log.warn("[{}] Failed to parse DNS JSON response ({})", displayName, e.getClass().getName());
-            return Map.of();
+            return null;
         }
     }
 
     /**
-     * Fetches raw bytes from the given URL, validating HTTP status and Content-Type.
+     * Fetches raw bytes from the given URL, validating HTTP status and Content-Type. Records every
+     * failure with the circuit breaker but never a success: the caller records that once it has
+     * confirmed the body is a DNS reply.
      *
      * @param url The full URL to fetch.
      * @param accept The Accept header value (also used for Content-Type validation).
      * @param displayName The provider name for logging.
-     * @param outcomeRecorded Set once a success or failure has been recorded with the circuit breaker.
+     * @param outcomeRecorded Set once a failure has been recorded with the circuit breaker.
      * @return The raw response bytes, or {@code null} on failure.
      */
     @SuppressWarnings("NestedMethodCall")
@@ -363,9 +433,6 @@ public abstract class AbstractDNSProvider extends AbstractProvider {
                     outcomeRecorded.set(true);
                     return null;
                 }
-
-                circuitBreakerService.recordSuccess(displayName, System.nanoTime() - startNanos);
-                outcomeRecorded.set(true);
                 return body;
             });
         } catch (Exception e) {

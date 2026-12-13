@@ -69,7 +69,7 @@ class Quad9Test {
 
     @Test
     void interpretReturnsAllowedForAHeaderTooShortToCarryTheAuthorityCount() {
-        // AbstractDNSProvider.isUsableMessage already rejects messages under 12 bytes as FAILED
+        // AbstractDNSProvider.isDnsResponse already rejects messages under 12 bytes as FAILED
         LookupResult result = provider.interpret(new byte[]{0x00, 0x00, 0x00, 0x03}, (Map<String, Object>) null);
         Assertions.assertThat(result).isEqualTo(LookupResult.ALLOWED);
     }

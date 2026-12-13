@@ -347,7 +347,9 @@ class AbstractDNSProviderTest {
 
         Assertions.assertThatThrownBy(() -> provider.lookupAndCache("example.com"))
                 .isInstanceOf(AssertionError.class);
-        Mockito.verify(circuitBreakerService).recordSuccess(ArgumentMatchers.eq("TestDNS"), ArgumentMatchers.anyLong());
+        Mockito.verify(circuitBreakerService).recordFailure(ArgumentMatchers.eq("TestDNS"), ArgumentMatchers.anyLong(),
+                ArgumentMatchers.any(AssertionError.class));
+        Mockito.verify(circuitBreakerService, Mockito.never()).recordSuccess(ArgumentMatchers.anyString(), ArgumentMatchers.anyLong());
         Mockito.verify(circuitBreakerService, Mockito.never()).releasePermission("TestDNS");
     }
 
@@ -541,6 +543,70 @@ class AbstractDNSProviderTest {
         LookupVerdict verdict = provider.lookupAndCache("example.com");
 
         Assertions.assertThat(verdict).isEqualTo(LookupVerdict.FAILED);
+        assertCountedAsBreakerFailure(circuitBreakerService);
+    }
+
+    @Test
+    void wireMessagesThatAreNotDnsResponsesCountAsBreakerFailures() throws IOException {
+        byte[] notAResponse = dnsMessage(0);
+        notAResponse[2] = 0;
+
+        for (byte[] body : new byte[][]{new byte[]{0x01, 0x02, 0x03}, notAResponse}) {
+            CircuitBreakerService circuit = Mockito.mock(CircuitBreakerService.class);
+            TestDnsProvider provider = new TestDnsProvider(circuit, DNSFormat.PATH_MESSAGE,
+                    mockClientReturning(200, "application/dns-message", body));
+
+            Assertions.assertThat(provider.lookupAndCache("example.com")).isEqualTo(LookupVerdict.FAILED);
+            assertCountedAsBreakerFailure(circuit);
+        }
+    }
+
+    @Test
+    void jsonWithoutAStatusCountsAsABreakerFailure() throws IOException {
+        for (String json : new String[]{"{\"Comment\":\"x\"}", "{}"}) {
+            CircuitBreakerService circuit = Mockito.mock(CircuitBreakerService.class);
+            TestDnsProvider provider = new TestDnsProvider(circuit, DNSFormat.PATH_JSON,
+                    mockClientReturning(200, "application/dns-json", json.getBytes(StandardCharsets.UTF_8)));
+
+            Assertions.assertThat(provider.lookupAndCache("example.com")).isEqualTo(LookupVerdict.FAILED);
+            assertCountedAsBreakerFailure(circuit);
+        }
+    }
+
+    @Test
+    void anAnswerTheProviderCannotInterpretCountsAsABreakerFailure() throws IOException {
+        TestDnsProvider provider = new TestDnsProvider(circuitBreakerService, DNSFormat.PATH_MESSAGE,
+                mockClientReturning(200, "application/dns-message", dnsMessage(0))) {
+            @Override
+            protected LookupResult interpret(byte[] rawBytes, Map<String, Object> jsonResponse) {
+                throw new IllegalStateException("truncated answer section");
+            }
+        };
+
+        Assertions.assertThat(provider.lookupAndCache("example.com")).isEqualTo(LookupVerdict.FAILED);
+        assertCountedAsBreakerFailure(circuitBreakerService);
+    }
+
+    @Test
+    void aResolverErrorCodeIsAnAnswerTheBreakerCountsAsHealthy() throws IOException {
+        // SERVFAIL is about the queried name (a broken zone), not the resolver, so it must not open the breaker
+        TestDnsProvider message = new TestDnsProvider(circuitBreakerService, DNSFormat.PATH_MESSAGE,
+                mockClientReturning(200, "application/dns-message", dnsMessage(2)));
+        TestDnsProvider json = new TestDnsProvider(circuitBreakerService, DNSFormat.PATH_JSON,
+                mockClientReturning(200, "application/dns-json", "{\"Status\":2}".getBytes(StandardCharsets.UTF_8)));
+
+        Assertions.assertThat(message.lookupAndCache("example.com")).isEqualTo(LookupVerdict.FAILED);
+        Assertions.assertThat(json.lookupAndCache("example.com")).isEqualTo(LookupVerdict.FAILED);
+        Mockito.verify(circuitBreakerService, Mockito.times(2))
+                .recordSuccess(ArgumentMatchers.eq("TestDNS"), ArgumentMatchers.anyLong());
+        Mockito.verify(circuitBreakerService, Mockito.never())
+                .recordFailure(ArgumentMatchers.anyString(), ArgumentMatchers.anyLong(), ArgumentMatchers.any());
+    }
+
+    private static void assertCountedAsBreakerFailure(CircuitBreakerService circuit) {
+        Mockito.verify(circuit, Mockito.never()).recordSuccess(ArgumentMatchers.anyString(), ArgumentMatchers.anyLong());
+        Mockito.verify(circuit).recordFailure(ArgumentMatchers.anyString(), ArgumentMatchers.anyLong(), ArgumentMatchers.any());
+        Mockito.verify(circuit, Mockito.never()).releasePermission(ArgumentMatchers.anyString());
     }
 
     // --- static closeSharedClients ---

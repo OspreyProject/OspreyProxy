@@ -270,6 +270,25 @@ class ProxyHandlerTest {
     }
 
     @Test
+    void anOkResponseTheProviderCannotInterpretCountsAsABreakerFailure() throws Exception {
+        // Every API provider's interpreter returns FAILED for a body it cannot read (an error page
+        // served with HTTP 200, a renamed field), so that is what the upstream call sees
+        AbstractProvider provider = baseProvider(mock(AbstractProvider.class));
+        when(provider.interpretAll(any(byte[].class), anyString())).thenReturn(LookupVerdict.FAILED);
+        CloseableHttpClient client = mock(CloseableHttpClient.class);
+        respond(client, 200, entity("<html>maintenance</html>"), null);
+        CircuitBreakerService circuit = mock(CircuitBreakerService.class);
+        ProxyHandler handler = handler(provider, mock(MetricsService.class), circuit, client);
+
+        ResponseEntity<String> response = upstream(handler, provider, "https://target.example");
+
+        verify(circuit, never()).recordSuccess(anyString(), anyLong());
+        verify(circuit).recordFailure(eq(PROVIDER_NAME), anyLong(), any(IOException.class));
+        verify(circuit, never()).releasePermission(anyString());
+        Assertions.assertThat(verdict(response)).isEqualTo(LookupVerdict.FAILED);
+    }
+
+    @Test
     void halfOpenBreakerAdmitsOnlyThePermittedNumberOfConcurrentUpstreamCalls() throws Exception {
         CircuitBreakerRegistry registry = halfOpenRegistry();
         CircuitBreakerService circuit = new CircuitBreakerService(registry);
