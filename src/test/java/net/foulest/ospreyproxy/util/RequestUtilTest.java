@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 class RequestUtilTest {
 
@@ -185,6 +186,17 @@ class RequestUtilTest {
                     .containsExactly("[" + PROVIDER_NAME + "] Could not determine client IP; applying rate limits to 'unknown' IP");
         } finally {
             logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void canonicalIpLiteralReusesOneCompiledPattern() {
+        Assertions.assertThat(RequestUtil.canonicalIpLiteral("127.0.0.1")).isEqualTo("127.0.0.1");
+
+        try (MockedStatic<Pattern> patterns = Mockito.mockStatic(Pattern.class, Mockito.CALLS_REAL_METHODS)) {
+            Assertions.assertThat(RequestUtil.canonicalIpLiteral("[::1]")).isEqualTo("0:0:0:0:0:0:0:1");
+            Assertions.assertThat(RequestUtil.canonicalIpLiteral("not-an-ip")).isNull();
+            patterns.verify(() -> Pattern.compile(ArgumentMatchers.anyString()), Mockito.never());
         }
     }
 

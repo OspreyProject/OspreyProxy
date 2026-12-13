@@ -50,6 +50,7 @@ public final class RequestUtil {
     private static final int MAX_IP_LITERAL_LENGTH = 45;
     private static final int MAX_HOST_LENGTH = 253;
     private static final Pattern PATTERN = Pattern.compile("/+$");
+    private static final Pattern IP_LITERAL_CHARS = Pattern.compile("[0-9A-Fa-f:.]+");
     private static final Splitter QUERY_SPLITTER = Splitter.on('&');
 
     // Each rule is {host, path, key1, key2, ...}; retained keys are emitted in listed order
@@ -127,7 +128,7 @@ public final class RequestUtil {
             candidate = candidate.substring(1, candidate.length() - 1);
         }
 
-        if (candidate.isEmpty() || candidate.length() > 45 || !candidate.matches("[0-9A-Fa-f:.]+")
+        if (candidate.isEmpty() || candidate.length() > 45 || !IP_LITERAL_CHARS.matcher(candidate).matches()
                 || !(candidate.indexOf(':') >= 0 || NetworkUtil.isIpLiteral(candidate))) {
             return null;
         }

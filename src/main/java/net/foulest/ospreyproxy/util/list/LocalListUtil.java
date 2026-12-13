@@ -51,6 +51,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * Utility class for managing local lists of domains fetched from external providers.
@@ -66,6 +67,9 @@ public final class LocalListUtil {
 
     // Minimum spacing between consecutive upstream list fetches
     private static final long MIN_FETCH_SPACING_MILLIS = 1000L;
+
+    // The characters a registry-style host (one URI#getHost() reports as null) may contain
+    private static final Pattern HOSTNAME_CHARS = Pattern.compile("[A-Za-z0-9._-]+");
 
     // Environment variable holding a GitHub token (PAT or fine-grained) for authenticated
     // Contents API fetches. Optional: if unset, GitHub feeds are fetched unauthenticated.
@@ -211,7 +215,7 @@ public final class LocalListUtil {
                 return null;
             }
         }
-        return !candidate.isEmpty() && candidate.matches("[A-Za-z0-9._-]+") ? candidate : null;
+        return !candidate.isEmpty() && HOSTNAME_CHARS.matcher(candidate).matches() ? candidate : null;
     }
 
     /**

@@ -27,16 +27,19 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 class LocalListUtilTest {
@@ -780,6 +783,16 @@ class LocalListUtilTest {
                 Set.of("other.example"), "a..example.com")).isEqualTo(false);
         assertThat(invoke("isHostInSet", new Class<?>[]{Collection.class, String.class},
                 Set.of(), "localhost")).isEqualTo(false);
+    }
+
+    @Test
+    void hostOfChecksRegistryHostsWithOneCompiledPattern() {
+        try (MockedStatic<Pattern> patterns = mockStatic(Pattern.class, CALLS_REAL_METHODS)) {
+            assertThat(LocalListUtil.hostOf(URI.create("https://a_b.example.com/path"))).isEqualTo("a_b.example.com");
+            assertThat(LocalListUtil.hostOf(URI.create("https://a_b.example.com:8443/"))).isEqualTo("a_b.example.com");
+            assertThat(LocalListUtil.hostOf(URI.create("https://a_b!.example.com/"))).isNull();
+            patterns.verify(() -> Pattern.compile(anyString()), never());
+        }
     }
 
     @Test
