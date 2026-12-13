@@ -195,6 +195,27 @@ class LocalListUtilTest {
     }
 
     @Test
+    void aByteOrderMarkDoesNotCostTheFirstEntry() {
+        String bom = String.valueOf((char) 0xFEFF);
+
+        Set<String> hosts = (Set<String>) invoke("parsePlainText", new Class<?>[]{InputStream.class},
+                stream(bom + "0.0.0.0 first.example\n0.0.0.0 second.example\n"));
+        Set<String> urls = (Set<String>) invoke("parsePlainText", new Class<?>[]{InputStream.class},
+                stream(bom + "https://first.example/kit\nhttps://second.example/kit\n"));
+        Set<String> csv = (Set<String>) invoke("parseCsv", new Class<?>[]{InputStream.class},
+                stream(bom + "t,s,url,https://first.example/kit\nt,s,url,https://second.example/kit\n"));
+
+        assertThat(hosts).containsExactlyInAnyOrder("first.example", "second.example");
+        assertThat(urls).containsExactlyInAnyOrder("first.example/kit", "second.example/kit");
+        assertThat(csv).containsExactlyInAnyOrder("first.example/kit", "second.example/kit");
+
+        // JSON feeds go through Jackson's byte-stream parser, which detects the BOM itself
+        Set<String> json = (Set<String>) invoke("parseJson", new Class<?>[]{InputStream.class, String.class},
+                stream(bom + "[\"first.example\",\"second.example\"]"), null);
+        assertThat(json).containsExactlyInAnyOrder("first.example", "second.example");
+    }
+
+    @Test
     void jsonParserHandlesStringsObjectsNullsAndNestedValues() {
         Set<String> strings = (Set<String>) invoke("parseJson", new Class<?>[]{InputStream.class, String.class},
                 stream("[null,\"WWW.Example.COM\",\"https://path.test/a/\"]"), null);

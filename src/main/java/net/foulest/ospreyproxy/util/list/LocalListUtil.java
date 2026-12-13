@@ -949,6 +949,7 @@ public final class LocalListUtil {
 
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(cappedInputStream(rawCsv), StandardCharsets.UTF_8))) {
+            skipByteOrderMark(reader);
             String line;
 
             while ((line = reader.readLine()) != null) {
@@ -990,6 +991,7 @@ public final class LocalListUtil {
 
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(cappedInputStream(rawText), StandardCharsets.UTF_8))) {
+            skipByteOrderMark(reader);
             String line;
 
             while ((line = reader.readLine()) != null) {
@@ -1021,6 +1023,21 @@ public final class LocalListUtil {
             }
 
             destination.add(normalized);
+        }
+    }
+
+    /**
+     * Skips a UTF-8 byte order mark at the start of a text feed. {@link InputStreamReader} decodes it
+     * as an ordinary U+FEFF character, which would otherwise corrupt the first entry.
+     *
+     * @param reader The reader, positioned at the start of the feed.
+     * @throws IOException If the reader fails.
+     */
+    private static void skipByteOrderMark(@NonNull BufferedReader reader) throws IOException {
+        reader.mark(1);
+
+        if (reader.read() != 0xFEFF) {
+            reader.reset();
         }
     }
 
