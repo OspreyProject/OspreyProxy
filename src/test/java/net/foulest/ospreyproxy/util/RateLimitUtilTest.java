@@ -4,6 +4,9 @@
  */
 package net.foulest.ospreyproxy.util;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.bucket4j.Bucket;
 import net.foulest.ospreyproxy.exceptions.StatusCodeException;
 import net.foulest.ospreyproxy.providers.Provider;
@@ -12,6 +15,7 @@ import org.assertj.core.api.ThrowableAssert;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 
 class RateLimitUtilTest {
 
@@ -62,6 +66,29 @@ class RateLimitUtilTest {
 
         Mockito.when(bucket.tryConsume(1)).thenReturn(true);
         Assertions.assertThat(RateLimitUtil.isSustainedBlocked(provider, IP, NAME)).isFalse();
+    }
+
+    @Test
+    void anActiveSustainedBlockRefusesWithoutLoggingEachRequest() {
+        Provider provider = Mockito.mock(Provider.class);
+        Mockito.when(provider.isRateLimitingEnabled()).thenReturn(true);
+        Mockito.when(provider.isSustainedBlocked(IP)).thenReturn(true);
+        Mockito.when(provider.getViolatorId(IP)).thenReturn("#3");
+        Logger logger = (Logger) LoggerFactory.getLogger(RateLimitUtil.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            // The block was logged when it started; a client hammering through an hour-long block adds nothing
+            for (int i = 0; i < 3; i++) {
+                Assertions.assertThat(RateLimitUtil.isSustainedBlocked(provider, IP, NAME)).isTrue();
+            }
+
+            Assertions.assertThat(appender.list).isEmpty();
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test

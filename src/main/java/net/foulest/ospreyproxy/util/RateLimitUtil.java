@@ -85,9 +85,9 @@ public final class RateLimitUtil {
             return false;
         }
 
-        // Checks if the IP is already blocked
+        // Checks if the IP is already blocked. Not logged: the block was logged when it started, and a
+        // client hammering through a block of up to an hour would otherwise log every request
         if (provider.isSustainedBlocked(hashedIp)) {
-            log.warn("[{}] 'Sustained' block active for {}", providerName, provider.getViolatorId(hashedIp));
             return true;
         }
 

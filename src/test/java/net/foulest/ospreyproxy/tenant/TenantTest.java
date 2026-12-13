@@ -47,6 +47,24 @@ class TenantTest {
         Assertions.assertThat(tenant.tryConsume()).as("sustained budget exhausted").isFalse();
     }
 
+    @Test
+    void eachStretchOfRefusalsStartsOnceAndAnAdmittedRequestEndsIt() {
+        AtomicLong nanos = new AtomicLong();
+        Tenant tenant = new Tenant("flooded", new RateSettings(1, 1, 100, 3600), clock(nanos));
+
+        Assertions.assertThat(tenant.tryConsume()).isTrue();
+        Assertions.assertThat(tenant.tryConsume()).isFalse();
+        Assertions.assertThat(tenant.startRefusing()).as("first refusal").isTrue();
+        Assertions.assertThat(tenant.tryConsume()).isFalse();
+        Assertions.assertThat(tenant.startRefusing()).as("still the same stretch").isFalse();
+
+        // Once the budget refills and admits a request, the next refusal starts a new stretch
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(1));
+        Assertions.assertThat(tenant.tryConsume()).isTrue();
+        Assertions.assertThat(tenant.tryConsume()).isFalse();
+        Assertions.assertThat(tenant.startRefusing()).as("new stretch after an admitted request").isTrue();
+    }
+
     private static TimeMeter clock(AtomicLong nanos) {
         return new TimeMeter() {
             @Override

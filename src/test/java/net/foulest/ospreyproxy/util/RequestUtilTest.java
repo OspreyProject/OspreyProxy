@@ -163,6 +163,32 @@ class RequestUtilTest {
     }
 
     @Test
+    void anAbsentRealIpHeaderIsTheNormalCaseAndIsNotLogged() {
+        // A direct connection, or one from an untrusted peer, has no usable X-Real-IP on every request
+        HttpServletRequest request = Mockito.mock(HttpServletRequest.class);
+        Mockito.when(request.getRemoteAddr()).thenReturn("203.0.113.7");
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestUtil.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            Assertions.assertThat(RequestUtil.hashClientIp(request, PROVIDER_NAME))
+                    .isEqualTo(HashUtil.hashIp("203.0.113.7"));
+            Assertions.assertThat(appender.list).isEmpty();
+
+            // A request with no usable address at all is still reported
+            Mockito.when(request.getRemoteAddr()).thenReturn(null);
+            Assertions.assertThat(RequestUtil.hashClientIp(request, PROVIDER_NAME))
+                    .isEqualTo(HashUtil.hashIp("unknown"));
+            Assertions.assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .containsExactly("[" + PROVIDER_NAME + "] Could not determine client IP; applying rate limits to 'unknown' IP");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
     void setTrustedProxiesWarnsAboutEachRejectedEntry() {
         Logger logger = (Logger) LoggerFactory.getLogger(RequestUtil.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();

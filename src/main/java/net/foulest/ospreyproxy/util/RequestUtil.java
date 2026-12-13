@@ -281,9 +281,9 @@ public final class RequestUtil {
      */
     @Contract("null -> null")
     private static @Nullable String normalizeClientIp(@Nullable String candidate) {
-        // Returns null for missing candidates
+        // Returns null for missing candidates. Not logged: X-Real-IP is absent on every request from a peer
+        // that is not a trusted proxy, and hashClientIp reports a request with no usable address at all
         if (candidate == null) {
-            log.warn("Received null IP candidate");
             return null;
         }
 

@@ -1,19 +1,25 @@
 package net.foulest.ospreyproxy.security;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.github.benmanes.caffeine.cache.Cache;
 import io.github.bucket4j.Bucket;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import net.foulest.ospreyproxy.tenant.RateSettings;
 import net.foulest.ospreyproxy.tenant.Tenant;
 import net.foulest.ospreyproxy.tenant.TenantService;
 import net.foulest.ospreyproxy.util.RequestUtil;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class SecurityFilterTest {
@@ -202,6 +208,37 @@ class SecurityFilterTest {
 
         verify(unknown.response).setStatus(401);
         verifyNoInteractions(unknown.chain);
+    }
+
+    @Test
+    void logsATenantRunningOutOfBudgetOnceRatherThanOnEveryRefusedRequest() throws Exception {
+        TenantService tenants = mock(TenantService.class);
+        when(tenants.isEnabled()).thenReturn(true);
+        when(tenants.getHeaderName()).thenReturn("X-Key");
+        when(tenants.resolve("key")).thenReturn(new Tenant("tenant-a", new RateSettings(1, 3600, 1, 3600)));
+        SecurityFilter filter = new SecurityFilter(tenants);
+        Logger logger = (Logger) LoggerFactory.getLogger(SecurityFilter.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            Invocation admitted = invocation("POST", "/provider", 2, "application/json");
+            filter.doFilter(admitted.request, admitted.response, admitted.chain);
+            verify(admitted.chain).doFilter(admitted.request, admitted.response);
+
+            for (int i = 0; i < 3; i++) {
+                Invocation refused = invocation("POST", "/provider", 2, "application/json");
+                filter.doFilter(refused.request, refused.response, refused.chain);
+                verify(refused.response).setStatus(429);
+            }
+
+            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .filteredOn(message -> message.contains("budget exhausted"))
+                    .containsExactly("[tenant-a] Tenant rate budget exhausted");
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     private static Invocation invocation(String method, String path, long contentLength, String contentType) throws Exception {

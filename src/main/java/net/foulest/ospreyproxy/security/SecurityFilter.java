@@ -195,7 +195,10 @@ public class SecurityFilter implements Filter {
 
         // Enforce the tenant's own aggregate budget so one client cannot exhaust another's allowance.
         if (!tenant.tryConsume()) {
-            log.warn("[{}] Tenant rate budget exhausted", tenant.id());
+            // Logged once when the tenant runs out, not on every request it sends while over budget
+            if (tenant.startRefusing()) {
+                log.warn("[{}] Tenant rate budget exhausted", tenant.id());
+            }
             sendError(response, 429, ErrorUtil.BODY_429);
             return false;
         }

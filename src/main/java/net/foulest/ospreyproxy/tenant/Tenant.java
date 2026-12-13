@@ -6,6 +6,7 @@ import io.github.bucket4j.TimeMeter;
 import org.jspecify.annotations.NonNull;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A single tenant: its opaque id and its own aggregate rate budget. The id is what tags logs and
@@ -16,6 +17,9 @@ public final class Tenant {
     private final String id;
     public final RateSettings rate;
     private final Bucket bucket;
+
+    // Whether the budget has refused a request since the last one it admitted
+    private final AtomicBoolean refusing = new AtomicBoolean();
 
     /**
      * Constructs a new Tenant with the given id and rate settings.
@@ -69,6 +73,22 @@ public final class Tenant {
      *         either its burst or sustained allowance.
      */
     public boolean tryConsume() {
-        return bucket.tryConsume(1);
+        boolean admitted = bucket.tryConsume(1);
+
+        // Read before writing so the common admitted request never writes the shared flag
+        if (admitted && refusing.get()) {
+            refusing.set(false);
+        }
+        return admitted;
+    }
+
+    /**
+     * Records that this tenant's budget refused a request, reporting whether this starts a new stretch of
+     * refusals, so the caller can log running out of budget once rather than on every refused request.
+     *
+     * @return {@code true} for the first refusal since the last admitted request, {@code false} otherwise.
+     */
+    public boolean startRefusing() {
+        return refusing.compareAndSet(false, true);
     }
 }
