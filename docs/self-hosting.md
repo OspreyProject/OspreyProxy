@@ -1,67 +1,63 @@
 # Self-hosting OspreyProxy
 
-This guide is for operators who run their own copy of `OspreyProxy` instead of sending lookups to the public backend at
-`https://api.osprey.ac`. It covers the assumptions the server already makes about its environment, the multi-tenant
-authentication added for MSP use, and the day-to-day operations of keys, metrics, and the scan store.
+This guide is for operators who run their own copy of OspreyProxy instead of using the public backend at
+`https://api.osprey.ac`.
 
-## What OspreyProxy is
+The extension sends each URL to `POST /{providerName}`, once per enabled provider. The website scanner uses
+`POST /check` and `GET /result`, which allow cross-origin calls only from `osprey.check.allowed-origin` and require a
+Cloudflare Turnstile token on `/check`.
 
-`OspreyProxy` is the Java and Spring Boot backend the Osprey browser extension calls to run its threat lookups. The
-extension sends each URL to `POST /{providerName}`, one request per enabled provider, and the proxy forwards the lookup
-upstream, applies caching, coalescing, circuit breaking, and rate limits, and returns a verdict. A separate public
-endpoint, `POST /check`, powers the scanner on the website and is protected by its own CORS rules and a Cloudflare
-Turnstile captcha. A read-only `GET /result` serves stored scan results to the same single web origin.
+## Deployment
 
-## Network assumptions baked into the defaults
+### Put Nginx in front
 
-The shipped `application.properties` assumes a specific deployment shape. Read this before you expose the service.
-
-### Nginx is the only trusted proxy, and it sets X-Real-IP
-
-The proxy binds to `127.0.0.1` and does not trust `X-Forwarded-*` headers. It reads the client IP from a single
-`X-Real-IP` header, which it assumes a trusted reverse proxy in front of it sets. Rate limiting and abuse limiting are
-keyed off that hashed IP, so if you let clients reach the service directly, or if your front end forwards a
-client-supplied `X-Real-IP`, an attacker can forge the value and defeat the per-IP limits.
-
-Run Nginx (or an equivalent) in front of the proxy, terminate TLS there, and set the header from the real connection:
+The proxy listens on `127.0.0.1` and reads the client IP from the `X-Real-IP` header. Per-IP rate limits depend on
+that header, so it must come from a reverse proxy you control, never from the client. Terminate TLS in Nginx and set
+the header from the real connection:
 
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header X-Real-IP $remote_addr;
-    # Do not pass through a client-supplied X-Real-IP or X-Forwarded-For.
     proxy_set_header X-Forwarded-For "";
 }
 ```
 
-Do not proxy `/actuator` from Nginx. See the metrics section below.
+`X-Real-IP` is only trusted from the addresses in `osprey.proxy.trusted-addresses` (loopback by default). Behind a
+CDN, use Nginx's `real_ip` module so `$remote_addr` is the true client.
 
-### The scan store is a local SQLite file
+### Secrets
 
-When `osprey.store.enabled=true`, `/check` writes each aggregate verdict to a local SQLite database at
-`osprey.store.path` (default `/var/lib/osprey/scans.db`). The directory must exist and be writable by the service user.
-The store is a single file in WAL mode, so a backup is a file copy. If you do not need the public scanner or its result
-cache, set `osprey.store.enabled=false` and no database beans are created.
+Secrets are read from environment variables:
 
-### Health and Prometheus are on an internal-only port
+- Provider API keys, such as `ALPHAMOUNTAIN_API_KEY` (each provider class names its own).
+- `TURNSTILE_SECRET` for `/check` and the contact form.
+- `SMTP_PASSWORD`, `SCAN_FEED_TOKEN`, and `INDEXNOW_KEY` for features you probably won't use (see below).
 
-Actuator exposes only `/actuator/health` and `/actuator/prometheus`, and it binds them to `127.0.0.1` on port `9090`,
-separate from the main service port. This management port is not meant to be public. Scrape it from Prometheus over the
-internal network or an SSH tunnel, and do not let Nginx forward it. Because it runs on a separate connector, the tenant
-authentication filter described below does not apply to it, which is intended: your monitoring reaches health and
-metrics without a tenant key.
+### Features to turn off
 
-## Multi-tenant authentication
+These serve osprey.ac itself and aren't needed on a self-hosted proxy:
 
-An MSP that serves several client organizations from one self-hosted proxy needs to authenticate each client, keep one
-client's traffic from exhausting another's rate budget, and see per-client usage. That is what the tenant layer
-provides. It is off by default, so the public deployment is unaffected. When you enable it, every extension-facing
-`POST /{providerName}` request must carry a valid per-tenant API key.
-`/check` and `/result` are never affected and keep their existing protection.
+- `osprey.contact.enabled=false` turns off the website contact form.
+- Leave `INDEXNOW_KEY` and `SCAN_FEED_TOKEN` unset to turn off IndexNow and the index feed.
+- `osprey.reporting-test.enabled` is already `false`.
 
-### Enabling it
+If you don't need the `/check` scanner's stored results, set `osprey.store.enabled=false`. Otherwise the store is a
+single SQLite file at `osprey.store.path` (default `/var/lib/osprey/scans.db`) whose folder must be writable by the
+service user. It runs in WAL mode.
 
-Set these in `application.properties` (or as environment overrides):
+### Health and metrics
+
+`/actuator/health` and `/actuator/prometheus` are served on `127.0.0.1:9090`, a separate port that needs no tenant
+key. Scrape it over your internal network and never proxy `/actuator` through Nginx.
+
+## Tenant keys (for MSPs)
+
+Tenant keys let one proxy serve several client organizations: each client needs its own key, gets its own rate budget,
+and shows up separately in metrics. They are off by default. When on, every `POST /{providerName}` request needs a
+valid key; `/check` and `/result` are unaffected.
+
+### Turning them on
 
 ```properties
 osprey.tenant.auth.enabled=true
@@ -69,22 +65,12 @@ osprey.tenant.auth.header=X-Osprey-Tenant-Key
 osprey.tenant.store.path=/etc/osprey/tenants.properties
 ```
 
-With `osprey.tenant.auth.enabled=true` and no reachable store, or a store with no keys, every extension request is
-rejected with `401`. This is deliberate: enabling authentication without keys fails closed rather than open. The startup
-log states plainly how many tenants loaded.
+If the store is missing or has no keys, every extension request is rejected with `401`.
 
-### CORS for the extension
+### The key store
 
-The extension sends a preflighted request (`Content-Type: application/json` plus the tenant key header) to the provider
-endpoints. The proxy answers it for browser-extension origins (`chrome-extension://*`, `moz-extension://*`,
-`safari-web-extension://*`) and allows the tenant key header configured above, so no CORS headers are needed in Nginx.
-Override the origins with `osprey.provider.allowed-origin-patterns` (comma-separated). Do not add the same headers in
-Nginx as well, since duplicated `Access-Control-Allow-Origin` headers are rejected by browsers.
-
-### The tenant key store
-
-The store is a properties file kept outside the repository. Give it mode `0600` and the service user as owner. See
-`docs/tenants.example.properties` for the full format. In short:
+The store is a properties file outside the repository, owned by the service user with mode `0600`. See
+[`tenants.example.properties`](tenants.example.properties) for the full format.
 
 ```properties
 tenant.acme.keys=<generated-key>
@@ -92,90 +78,67 @@ tenant.globex.keys=<generated-key-1>,<generated-key-2>
 tenant.globex.rate.sustained-capacity=1200
 ```
 
-The tenant id (`acme`, `globex`) is an opaque string you choose. It appears in logs and in the Prometheus
-`tenant` label, so keep secrets out of it. Keys are never written to disk by the proxy and are held in memory only as
-SHA-256 hashes. Generate a key from a strong random source, for example:
+The tenant id (`acme`, `globex`) appears in logs and metrics, so keep secrets out of it. Keys are held in memory only
+as SHA-256 hashes. Generate one with:
 
 ```bash
 head -c 32 /dev/urandom | base64 | tr -d '/+=' | cut -c1-40
 ```
 
-The proxy re-reads the store whenever its modification time changes, checked at most once per second, so edits take
-effect within about a second without a restart.
+Edits take effect within about a second, with no restart.
 
-### How endpoints present the key
+### Sending the key
 
-The `ProxyBaseUrl` policy points an endpoint's extension at your self-hosted proxy. The tenant key rides along in the
-configured header. You have two supported ways to attach it, and you can pick per fleet:
+Use either option per fleet:
 
-1. Configure the extension to send the header. Set the extension's `ProxyApiKey` managed policy alongside `ProxyBaseUrl`
-   (through Group Policy, Intune, a plist, or a `ManagedConfigUrl` document). The extension then presents the key as
-   `X-Osprey-Tenant-Key` on every lookup it sends to your proxy, and never sends it to the public backend. Every
-   endpoint in one tenant carries that tenant's key.
-2. Inject the header at your reverse proxy. If a given client's endpoints all egress through an Nginx instance you
-   control, have that Nginx add `X-Osprey-Tenant-Key` for that client and strip any inbound copy. This keeps the key off
-   the endpoints entirely.
+1. **From the extension:** set the `ProxyApiKey` managed policy alongside `ProxyBaseUrl`. The extension sends the key
+   only to your proxy.
+2. **From your own Nginx:** if a client's devices go through an Nginx you control, add the header there and strip any
+   copy sent by the client. The key then never reaches the devices.
 
-Either way, the key identifies the tenant, not the individual endpoint. Endpoint-level and site-level identifiers are
-carried separately by the `DeviceTag` and `SiteId` policies.
+The key identifies the tenant, not the device. The proxy answers CORS for extension origins itself
+(`osprey.provider.allowed-origin-patterns`), so don't add CORS headers in Nginx.
 
-### Rotating a tenant key
+### Rotating and revoking keys
 
-Because a tenant may list several keys at once and the store hot-reloads, rotation is zero-downtime:
+A tenant can list several keys at once, so rotation needs no downtime:
 
-1. Generate a new key and add it to the tenant's `keys` line alongside the current one, comma-separated. Save the file.
-   Both keys are now valid.
-2. Roll the new key out to that tenant's endpoints, by updating the extension configuration or the Nginx injection,
-   whichever you use.
-3. Once every endpoint presents the new key, remove the old key from the `keys` line and save. The old key stops working
-   within about a second.
+1. Add the new key to the tenant's `keys` line, next to the old one.
+2. Roll the new key out to that tenant's devices.
+3. Remove the old key.
 
-To revoke a compromised key immediately, delete it from the `keys` line and save. To disable a whole tenant, remove its
-lines from the store. Edit the file rather than deleting it: if the store cannot be read, the proxy keeps the tenants it
-last loaded so a transient file error cannot lock every client out, which means deleting the file revokes nothing until
-the process restarts.
+To revoke a key, remove it from the `keys` line. To remove a tenant, delete its lines. Edit the file rather than
+deleting it: if the file can't be read, the proxy keeps the tenants it last loaded until it restarts.
 
-Two layers work together so no client can starve another.
+### Rate limits
 
-A per-tenant aggregate budget is checked at authentication time, keyed by tenant alone across all of that tenant's IPs
-and providers. Its defaults come from `osprey.tenant.rate.*` and can be overridden per tenant in the store. A tenant
-over its burst or sustained allowance receives `429`.
+Each tenant has an overall budget across all its IPs and providers, set by `osprey.tenant.rate.*` and overridable per
+tenant in the store. A tenant over budget gets `429`. The usual per-IP, per-provider limits still apply within each
+tenant.
 
-Underneath that, the existing per-provider, per-IP token buckets are namespaced by tenant, so even within one tenant the
-buckets of one client's IPs are disjoint from another client's. When tenant authentication is off, this namespacing is
-not applied and bucketing is by hashed IP exactly as before.
+### Metrics
 
-## Per-tenant metrics
-
-The `tenant` label is added to two Prometheus counters:
+Two Prometheus counters carry a `tenant` label:
 
 - `osprey_requests_total{provider,tenant}`
-- `osprey_requests_blocked{provider,status,tenant}`
+- `osprey_requests_blocked_total{provider,status,tenant}`
 
-The label value is the resolved tenant id for extension traffic, `public` for `/check` traffic, and
-`anonymous` when tenant authentication is disabled. Because tenant ids are operator-controlled and bounded in number,
-the label cardinality stays manageable. Existing dashboards that group only by `provider` keep working; add `tenant` to
-a query to break usage down per client. A simple per-client request rate is:
+The label is the tenant id for extension traffic, `public` for `/check`, and `anonymous` when tenant keys are off. For
+example, requests per tenant:
 
 ```promql
 sum by (tenant) (rate(osprey_requests_total[5m]))
 ```
 
-## Controlling which version endpoints run
+## Controlling extension updates
 
-A self-hoster can also control which build of the extension each client runs, stage an update to a small group first,
-and roll back a bad build, instead of letting the browser update from the public store on its own schedule. This is
-handled by the built-in CRX update server, which is off by default and turned on with `osprey.updates.enabled=true`. The
-full setup, the force-install policy snippets, and how channels, pins, and rollbacks work are covered in
-`docs/updates.md`.
+The built-in update server lets you choose which extension version each fleet runs. See [updates.md](updates.md).
 
-## Minimal production checklist
+## Checklist
 
-- Nginx in front, TLS terminated, `X-Real-IP` set from `$remote_addr`, inbound `X-Real-IP` and
-  `X-Forwarded-For` stripped, `/actuator` not proxied.
-- `osprey.store.path` directory present and writable, or the store disabled.
-- Prometheus scraping `127.0.0.1:9090/actuator/prometheus` over the internal network only.
-- For MSP use: `osprey.tenant.auth.enabled=true`, a `0600` tenant store outside the repo, at least one tenant with a
-  key, and each fleet configured to present its tenant key.
-- For version control: `osprey.updates.enabled=true`, a populated updates directory, `osprey.updates.base-url` set to
-  the public origin, and each fleet's force-install update URL pointed at its channel. See `docs/updates.md`.
+- Nginx in front with TLS, `X-Real-IP` set from `$remote_addr`, and `/actuator` not proxied.
+- Provider keys and `TURNSTILE_SECRET` set in the environment.
+- `osprey.contact.enabled=false`.
+- The store's folder writable, or `osprey.store.enabled=false`.
+- Prometheus scraping `127.0.0.1:9090/actuator/prometheus` internally.
+- For MSPs: tenant keys enabled, a `0600` key store, and each fleet sending its key.
