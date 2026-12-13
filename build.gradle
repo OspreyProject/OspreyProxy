@@ -40,6 +40,10 @@ repositories {
 // Spring's dependency management overrides a plain force, so the Jackson BOM version is set here too
 ext['jackson-bom.version'] = '3.3.0'
 
+// Spring Boot 4.2.0 ships Tomcat 11.0.27, which fails any request whose Accept-Language lists more than
+// ten locales (browsers send every language the user added). 11.0.28 and later ignore the extra locales.
+ext['tomcat.version'] = '11.0.30'
+
 configurations.configureEach {
     resolutionStrategy {
         force 'tools.jackson.core:jackson-databind:3.3.0'
