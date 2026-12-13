@@ -131,7 +131,9 @@ Because a tenant may list several keys at once and the store hot-reloads, rotati
    within about a second.
 
 To revoke a compromised key immediately, delete it from the `keys` line and save. To disable a whole tenant, remove its
-lines from the store.
+lines from the store. Edit the file rather than deleting it: if the store cannot be read, the proxy keeps the tenants it
+last loaded so a transient file error cannot lock every client out, which means deleting the file revokes nothing until
+the process restarts.
 
 Two layers work together so no client can starve another.
 
